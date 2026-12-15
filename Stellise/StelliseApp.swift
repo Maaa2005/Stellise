@@ -145,7 +145,13 @@ struct StelliseApp: App {
                 checkTimeAndSwitchTab()
             }
             .onChange(of: scenePhase) { oldPhase, newPhase in
+                if newPhase != .active {
+                    // 夜の回数をまとめて保存しているので、裏に回るときに書き出す
+                    appState.flushPendingNightSave()
+                }
                 if newPhase == .active {
+                    // 読み直しで、まだ書き出していない回数が古い値に戻らないように先に保存する
+                    appState.flushPendingNightSave()
                     appState.reloadSharedUserData()
                     currentHour = Calendar.current.component(.hour, from: Date())
                     checkTimeAndSwitchTab()
