@@ -18,6 +18,7 @@ function handle_api(ApiRequest $request): ApiResponse
         'get_travel_time' => ['GET', 'api_get_travel_time', true],
         'suggest_tasks' => ['POST', 'api_suggest_tasks', true],
         'delete_account' => ['DELETE', 'api_delete_account', true],
+        'sync_entitlement' => ['POST', 'api_sync_entitlement', true],
     ];
     if (!isset($routes[$route])) {
         return ApiResponse::error(404, 'Not Found');
@@ -46,7 +47,8 @@ function api_health(ApiRequest $request): ApiResponse
         'google_maps' => $config['google_maps_api_key'] !== '',
         'firebase_project' => $config['firebase_project_id'] !== '',
         'service_account' => is_file($config['service_account_path']),
-        'quota_db' => quota_db() !== null,
+        'quota_db' => premium_db() !== null,
+        'apple_root' => is_file(__DIR__ . '/AppleRootCA-G3.pem'),
     ];
     return ApiResponse::json(200, [
         'ok' => !in_array(false, $checks, true),
@@ -96,8 +98,8 @@ function api_get_travel_time(ApiRequest $request, string $uid): ApiResponse
     if (!in_array($mode, ['driving', 'walking', 'transit', 'bicycling'], true)) {
         return ApiResponse::error(400, 'Invalid mode');
     }
-    // 無料ユーザーは端末内 MapKit で計算するのでここには来ない。来たら改造クライアント等なので拒否
-    if (!firebase_is_premium($uid)) {
+    // 無料ユーザーは端末内 MapKit で計算するのでここには来ない。来たら改造クライアント等なので拒否（Pro はサーバーの記録だけで判定）
+    if (!is_premium($uid)) {
         return ApiResponse::json(403, ['error' => 'Premium Required', 'summary' => 'プレミアム限定'] + TRAVEL_FALLBACK);
     }
     if (!quota_consume($uid, 'travel_premium')) {
@@ -381,7 +383,7 @@ function api_suggest_tasks(ApiRequest $request, string $uid): ApiResponse
         return ApiResponse::error(400, 'Invalid payload');
     }
 
-    $isPremium = firebase_is_premium($uid);
+    $isPremium = is_premium($uid);
     if (!quota_consume($uid, $isPremium ? 'suggest_premium' : 'suggest_free')) {
         // 429 を返すとアプリは端末内のルーティン並べに切り替わる
         return ApiResponse::error(429, 'Too Many Requests');
@@ -414,5 +416,6 @@ function api_delete_account(ApiRequest $request, string $uid): ApiResponse
         return ApiResponse::error(500, 'Internal Error');
     }
     quota_forget($uid);
+    premium_forget($uid);
     return ApiResponse::json(200, ['status' => 'deleted']);
 }

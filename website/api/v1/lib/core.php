@@ -97,6 +97,9 @@ function stellise_config(): array
             $outside . DIRECTORY_SEPARATOR . 'stellise-service-account.json'
         ),
         'data_dir' => $pick('STELLISE_DATA_DIR', 'data_dir', $outside . DIRECTORY_SEPARATOR . 'stellise-data'),
+        'bundle_id' => $pick('STELLISE_BUNDLE_ID', 'bundle_id', 'com.yuutokiwai.Stellise.dev'),
+        // App Review と TestFlight はサンドボックス購入で動くので、既定で受け付ける
+        'allow_sandbox' => $pick('STELLISE_ALLOW_SANDBOX', 'allow_sandbox', '1') !== '0',
     ];
     return $config;
 }

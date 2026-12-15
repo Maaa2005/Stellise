@@ -70,9 +70,7 @@ class AppState: ObservableObject {
     @Published var isAlarmFinished: Bool = false // ★追加: アラーム完了フラグ
     // 設定
     @Published var sleepSoundManager = SleepSoundManager()
-    // 2026-12: PythonAnywhere（毎月延長が必要で停止した）から公式サイトと同じさくらへ移した。
-    // パスと応答形式は旧サーバーと同じ（docs/decisions/README.md A-1）
-    private let serverBaseURL = "https://stellise-app.com/api/v1"
+    private let serverBaseURL = StelliseAPI.baseURL
     private let appGroupID = "group.com.stellise"
     
     // MARK: - データモデル

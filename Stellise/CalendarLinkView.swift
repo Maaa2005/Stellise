@@ -98,7 +98,7 @@ struct CalendarLinkView: View {
                 }
             }
         }
-        .navigationDestination(isPresented: $navigateNext) { PremiumIntroView() }
+        .navigationDestination(isPresented: $navigateNext) { PremiumIntroView(context: .onboarding) }
         .navigationBarBackButtonHidden(true)
         .toolbarBackground(.hidden, for: .navigationBar)
         .sheet(isPresented: $isShowingTerms) {

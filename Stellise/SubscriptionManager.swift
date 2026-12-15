@@ -1,8 +1,23 @@
 import Foundation
 import StoreKit
-import FirebaseFirestore
 import FirebaseAuth
 import Combine
+
+/// アプリ用APIの場所。2026-12 に PythonAnywhere からさくらへ移した（docs/decisions A-1）
+enum StelliseAPI {
+    static let baseURL = "https://stellise-app.com/api/v1"
+
+    static func authorizedRequest(path: String, method: String = "GET") async -> URLRequest? {
+        guard let url = URL(string: baseURL + path) else { return nil }
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        request.timeoutInterval = 20
+        if let token = try? await Auth.auth().currentUser?.getIDToken() {
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        return request
+    }
+}
 
 enum ProductID: String, CaseIterable {
     // ★ App Store Connectで登録する製品ID（プロダクトID）と完全に一致させること
@@ -10,15 +25,31 @@ enum ProductID: String, CaseIterable {
     case proYearly  = "com.yuutokiwai.Stellise.pro.yearly.v1"
 }
 
+/// Pro かどうかは「StoreKit で買っている」か「サーバーが3朝無料を認めている」か。
+/// サーバー機能（執事モード・Google Maps 経路）はサーバー側の記録だけで判定される（docs/decisions A-6）。
 @MainActor
 class SubscriptionManager: ObservableObject {
-    @Published var isPremium: Bool = false
+    /// 画面で Pro 機能を開けてよいか（購入済み・3朝無料の体験中・デバッグ強制ON）
+    @Published private(set) var isPremium: Bool = false
+    /// App Store で実際に購入しているか（購入ボタンを出すかの判定に使う）
+    @Published private(set) var isPurchased: Bool = false
+    /// 3朝無料の終わり（サーバーが決める）。まだ一度もサーバーに繋がっていなければ nil
+    @Published private(set) var trialEndsAt: Date? = nil
+    /// 3朝無料が終わった直後に、1度だけ Pro の案内を出す
+    @Published var showTrialEndedOffer: Bool = false
     @Published var products: [Product] = []
     
     // デバッグ用フラグ
     @Published var isDebugModeEnabled: Bool = false
-    
-    private let db = Firestore.firestore()
+
+    var isOnTrial: Bool {
+        guard let end = trialEndsAt else { return false }
+        return !isPurchased && end > Date()
+    }
+
+    private static let trialEndOfferShownKey = "trialEndOfferShown"
+    private var serverPremium = false
+    private var authListener: AuthStateDidChangeListenerHandle?
     
     // バックグラウンドでの課金状態監視用タスク
     private var updateListenerTask: Task<Void, Never>? = nil
@@ -31,10 +62,16 @@ class SubscriptionManager: ObservableObject {
             await loadProducts()
             await updateStatus()
         }
+        // 初回起動は匿名サインインが終わる前に updateStatus が走るので、サインイン後にもう一度同期する
+        authListener = Auth.auth().addStateDidChangeListener { [weak self] _, user in
+            guard user != nil else { return }
+            Task { await self?.updateStatus() }
+        }
     }
     
     deinit {
         updateListenerTask?.cancel()
+        if let authListener { Auth.auth().removeStateDidChangeListener(authListener) }
     }
     
     // ==========================================
@@ -101,49 +138,65 @@ class SubscriptionManager: ObservableObject {
     
     /// 現在プレミアムプランが有効かどうかを確認する
     func updateStatus() async {
-        if isDebugModeEnabled {
-            debugLog("🔧 Debug Mode: 強制的にプレミアムをONにします")
-            self.isPremium = true
-            #if DEBUG
-            // サーバ側（執事モード・電車の経路）は Firestore の isPremium で判定するため、
-            // デバッグ時はこちらにも書かないとサーバ機能が無料扱いのままになる
-            if let user = Auth.auth().currentUser {
-                try? await db.collection("users").document(user.uid)
-                    .setData(["isPremium": true,
-                              "premiumCheckedAt": FieldValue.serverTimestamp()], merge: true)
-            }
-            #endif
-            return
-        }
-        
-        var active = false
-        
+        var purchased = false
+        var signedTransactions: [String] = []
+
         // 1. StoreKit 2 で現在の有効なサブスクリプションを確認
         for await result in Transaction.currentEntitlements {
             do {
                 let transaction = try checkVerified(result)
-                // 自動更新サブスクリプションが有効な場合
                 if transaction.productType == .autoRenewable || transaction.productType == .nonRenewable {
-                    active = true
+                    purchased = true
+                    // サーバーで Apple の署名を検証してもらうため、署名付きの原本（JWS）を送る
+                    signedTransactions.append(result.jwsRepresentation)
                 }
             } catch {
                 debugLog("❌ 無効なトランザクションをスキップしました")
             }
         }
-        
-        // 2. StoreKitの検証結果をFirestoreへ同期する。
-        //    false も書かないと、解約後もサーバ側が永久に有効扱いする。
-        //    （サーバ側 /get_travel_time・執事モードは Firestore の isPremium で判定するため、
-        //      ここで書いておかないと正規のプレミアムユーザーがサーバ機能を使えない）
-        if let user = Auth.auth().currentUser {
-            try? await db.collection("users").document(user.uid)
-                .setData(["isPremium": active,
-                          "premiumCheckedAt": FieldValue.serverTimestamp()], merge: true)
-        }
+        self.isPurchased = purchased
 
-        // UIはAppleが署名済みの現在の権利だけを信頼する。
-        self.isPremium = active
-        debugLog("👑 プレミアム状態チェック: \(active ? "有効" : "無効")")
+        // 2. サーバーと同期する（購入の検証と、3朝無料の残り）。
+        //    以前はアプリが Firestore の isPremium を直接書いていたが、改造で Pro になれたので廃止した。
+        await syncWithServer(signedTransactions: signedTransactions)
+
+        if isDebugModeEnabled {
+            debugLog("🔧 Debug Mode: 画面上の Pro 機能を強制的にONにします（サーバー機能は3朝無料かサンドボックス購入で確認する）")
+        }
+        self.isPremium = purchased || serverPremium || isDebugModeEnabled
+        debugLog("👑 プレミアム状態: 購入=\(purchased) サーバー=\(serverPremium) 体験中=\(isOnTrial)")
+    }
+
+    private struct EntitlementResponse: Decodable {
+        let premium: Bool
+        let trial_active: Bool
+        let trial_ends_at: String?
+    }
+
+    private func syncWithServer(signedTransactions: [String]) async {
+        guard Auth.auth().currentUser != nil,
+              var request = await StelliseAPI.authorizedRequest(path: "/sync_entitlement", method: "POST"),
+              let body = try? JSONEncoder().encode(["signed_transactions": signedTransactions]) else { return }
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = body
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard (response as? HTTPURLResponse)?.statusCode == 200 else { return }
+            let result = try JSONDecoder().decode(EntitlementResponse.self, from: data)
+            serverPremium = result.premium
+            trialEndsAt = result.trial_ends_at.flatMap { ISO8601DateFormatter().date(from: $0) }
+
+            // 3朝無料が終わり、まだ買っていない人に、1度だけ Pro の案内を出す
+            let defaults = UserDefaults.standard
+            if !result.trial_active, trialEndsAt != nil, !isPurchased,
+               !defaults.bool(forKey: Self.trialEndOfferShownKey) {
+                defaults.set(true, forKey: Self.trialEndOfferShownKey)
+                showTrialEndedOffer = true
+            }
+        } catch {
+            // 通信できないときは前回の結果のまま（体験中の人が圏外で急に無料にならないように）
+            debugLog("⚠️ 課金状態の同期に失敗: \(error.localizedDescription)")
+        }
     }
     
     /// 機種変更時などの「購入の復元」処理

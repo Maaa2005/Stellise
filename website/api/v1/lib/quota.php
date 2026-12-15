@@ -46,6 +46,7 @@ function quota_migrate(PDO $pdo): void
         count INTEGER NOT NULL,
         PRIMARY KEY (uid, day, kind)
     )');
+    premium_migrate($pdo);
 }
 
 /** 上限内なら1増やして true。DBが使えないときは課金APIを守るため false（拒否）。 */

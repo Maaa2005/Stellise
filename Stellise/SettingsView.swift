@@ -106,12 +106,12 @@ struct SettingsView: View {
                     HStack {
                         Text("現在のステータス")
                         Spacer()
-                        Text(subscriptionManager.isPremium ? "プレミアム (有効)" : "無料プラン")
+                        Text(planStatusText)
                             .foregroundStyle(subscriptionManager.isPremium ? .green : .secondary)
                     }
                     
-                    // ★ アップグレードボタン (未加入時のみ表示)
-                    if !subscriptionManager.isPremium {
+                    // ★ アップグレードボタン（未購入なら表示。3朝無料の体験中も買えるようにする）
+                    if !subscriptionManager.isPurchased {
                         ForEach(subscriptionManager.products) { product in
                             Button(action: {
                                 Task {
@@ -446,6 +446,14 @@ struct SettingsView: View {
                     : "\(p.displayPrice) / 月"
             }
         return parts.isEmpty ? "App Store 表示価格" : parts.joined(separator: "・")
+    }
+
+    private var planStatusText: String {
+        if subscriptionManager.isPurchased { return "プレミアム (有効)" }
+        if subscriptionManager.isOnTrial, let end = subscriptionManager.trialEndsAt {
+            return "Pro 無料体験中（\(end.formatted(.dateTime.month().day().hour().minute()))まで）"
+        }
+        return subscriptionManager.isPremium ? "プレミアム (有効)" : "無料プラン"
     }
 
     private var premiumLegalFooter: some View {

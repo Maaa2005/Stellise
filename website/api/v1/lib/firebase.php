@@ -148,33 +148,6 @@ function firestore_call(string $method, string $path, mixed $payload = null): ar
     return stellise_http_json($method, firestore_base() . $path, ['Authorization: Bearer ' . $token], $payload);
 }
 
-/**
- * 課金状態は Firestore の users/{uid} だけを信頼する（クライアント申告は使わない）。
- * アプリが StoreKit で確認するたびに premiumCheckedAt を更新するので、
- * 2日以上確認がない true は解約後の古い値とみなして無効にする。
- */
-function firebase_is_premium(string $uid): bool
-{
-    $doc = firestore_call('GET', '/users/' . rawurlencode($uid));
-    if ($doc['status'] !== 200 || !is_array($doc['json'])) {
-        return false;
-    }
-    $fields = $doc['json']['fields'] ?? [];
-    if (($fields['isPremium']['booleanValue'] ?? false) !== true) {
-        return false;
-    }
-    $checkedAt = $fields['premiumCheckedAt']['timestampValue'] ?? null;
-    if (!is_string($checkedAt)) {
-        return false;
-    }
-    try {
-        $checked = new DateTimeImmutable($checkedAt);
-    } catch (Exception) {
-        return false;
-    }
-    return stellise_now() - $checked->getTimestamp() <= 2 * 86400;
-}
-
 /** users/{uid}（とサブコレクション sleep_logs）と旧 usage/{uid}、Auth ユーザーを消す。 */
 function firebase_delete_user(string $uid): bool
 {

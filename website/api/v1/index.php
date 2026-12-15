@@ -5,6 +5,7 @@ declare(strict_types=1);
 require __DIR__ . '/lib/core.php';
 require __DIR__ . '/lib/firebase.php';
 require __DIR__ . '/lib/quota.php';
+require __DIR__ . '/lib/premium.php';
 require __DIR__ . '/lib/handlers.php';
 
 // クエリで経路を渡すと ?route= の上書きが起きうるので、実際のURLパスから決める
