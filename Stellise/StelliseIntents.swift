@@ -19,6 +19,14 @@ struct SharedDataLoader: Sendable {
         return try? JSONDecoder().decode(UserData.self, from: data)
     }
     
+    /// 今日のタスクがあるか（前日のタスクを読み上げたり完了にしたりしないため）
+    static func hasTodaysTasks(_ data: UserData) -> Bool {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd" // AppState.dayKey と同じ形
+        return data.lastScheduleDate == f.string(from: Date()) && !data.dailyTasks.isEmpty
+    }
+
     static func save(_ data: UserData) {
         guard let url = getSaveURL() else { return }
         try? JSONEncoder().encode(data).write(to: url, options: .atomic)
@@ -33,6 +41,9 @@ struct ReadTasksIntent: AppIntent {
     func perform() async throws -> some IntentResult {
         // static メソッドを直接呼ぶ
         if let data = await SharedDataLoader.loadUserData() {
+            guard await SharedDataLoader.hasTodaysTasks(data) else {
+                return .result(dialog: "今日のタスクはまだありません。アプリで朝のタスクを作ってください。")
+            }
             if let nextTask = data.dailyTasks.first(where: { !$0.isCompleted }) {
                 let timeText = formatTime(nextTask.time)
                 let dialogString = "次のタスクは、\(timeText)、\(nextTask.title)、です。"
@@ -64,6 +75,9 @@ struct CompleteTaskIntent: AppIntent {
     func perform() async throws -> some IntentResult {
         guard var data = await SharedDataLoader.loadUserData() else {
             return .result(dialog: "データが見つかりません。")
+        }
+        guard await SharedDataLoader.hasTodaysTasks(data) else {
+            return .result(dialog: "今日のタスクはまだありません。アプリで朝のタスクを作ってください。")
         }
         
         if let index = data.dailyTasks.firstIndex(where: { !$0.isCompleted }) {

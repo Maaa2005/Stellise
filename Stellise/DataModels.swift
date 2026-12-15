@@ -152,9 +152,15 @@ struct MyTask: Codable, Identifiable, Sendable, Equatable {
         self.isCompleted = isCompleted
     }
     
-    // Equatable準拠 (IDが同じなら同じとみなす)
+    // 中身まで比べる。以前は id と完了だけで、渋滞で時刻や所要時間が変わっても「変化なし」とされ、
+    // onChange（スヌーズ防止の解除など）が呼ばれなかった
     static func == (lhs: MyTask, rhs: MyTask) -> Bool {
-        return lhs.id == rhs.id && lhs.isCompleted == rhs.isCompleted
+        lhs.id == rhs.id
+            && lhs.isCompleted == rhs.isCompleted
+            && lhs.title == rhs.title
+            && lhs.time == rhs.time
+            && lhs.duration == rhs.duration
+            && lhs.source == rhs.source
     }
     
     var iconName: String {

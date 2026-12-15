@@ -904,8 +904,10 @@ class AppState: ObservableObject {
                                     self.backgroundImageName = "bg_cloudy"
                                     self.weatherIconName = "weather_cloudy" // ※曇りの画像名に合わせてください
                                 } else if iconCode.contains("13") {
+                                    // 雪の画像は用意がないので、昼も SF Symbols を使う（以前は存在しない画像名で空白になっていた）
                                     self.backgroundImageName = "bg_cloudy"
-                                    self.weatherIconName = "weather_snow" // ※雪の画像名に合わせてください
+                                    self.isWeatherIconSystem = true
+                                    self.weatherIconName = "snowflake"
                                 } else {
                                     self.backgroundImageName = "bg_sunny"
                                     self.weatherIconName = "weather_sunny" // ※晴れの画像名
