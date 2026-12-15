@@ -12,12 +12,17 @@ struct DayView: View {
     private var allTasksCompleted: Bool {
         !appState.dailyTasks.isEmpty && appState.dailyTasks.allSatisfy { $0.isCompleted }
     }
+    /// DateFormatter は作るのが重いので1つを使い回す（以前は描き直すたびに作っていた）
+    private static let dateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "ja_JP")
+        formatter.dateFormat = "M月d日 EEEE"
+        return formatter
+    }()
+
     private var dateString: String {
-            let formatter = DateFormatter()
-            formatter.locale = Locale(identifier: "ja_JP")
-            formatter.dateFormat = "M月d日 EEEE"
-            return formatter.string(from: Date())
-        }
+        Self.dateFormatter.string(from: Date())
+    }
 
     /// 昨夜の睡眠スコアに応じた朝の一言。低スコアでも警告・ダメ出しはしない。
     private var sleepMoodLine: String {
@@ -128,7 +133,8 @@ struct DayView: View {
                         // --- 時計 (スマート・ミニマルスタイル) ---
                         VStack(spacing: 0) {
                             // 時間
-                            TimelineView(.periodic(from: .now, by: 1.0)) { context in
+                            // 表示は「時:分」なので、分が変わるときだけ描き直す（以前は毎秒）
+                            TimelineView(.everyMinute) { context in
                                 Text(context.date, style: .time)
                                     // P0: デザイントークンの大時計フォント（rounded + monospacedDigit）
                                     .font(Theme.Typography.clock(96))
