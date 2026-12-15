@@ -12,10 +12,24 @@ enum StelliseAPI {
         var request = URLRequest(url: url)
         request.httpMethod = method
         request.timeoutInterval = 20
-        if let token = try? await Auth.auth().currentUser?.getIDToken() {
+        // 初回起動では、匿名サインインが終わる前に天気や Pro 判定が走り、トークンなし（401）で失敗していた。
+        // サインインを少しだけ待ってから送る
+        let user = await waitForSignedInUser()
+        if let token = try? await user?.getIDToken() {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
         return request
+    }
+
+    /// サインイン済みのユーザー。まだなら最大 timeout 秒待つ（圏外などで終わらなければ nil）
+    static func waitForSignedInUser(timeout: TimeInterval = 10) async -> User? {
+        if let user = Auth.auth().currentUser { return user }
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            try? await Task.sleep(for: .milliseconds(200))
+            if let user = Auth.auth().currentUser { return user }
+        }
+        return nil
     }
 }
 
@@ -43,8 +57,12 @@ class SubscriptionManager: ObservableObject {
     @Published private(set) var lastServerSync: Date? = nil
     @Published var products: [Product] = []
     
-    // デバッグ用フラグ
+    // デバッグ用フラグ（設定のデバッグ欄から切り替える）。本番ビルドでは常に false で、切り替える手段もない
+    #if DEBUG
     @Published var isDebugModeEnabled: Bool = false
+    #else
+    let isDebugModeEnabled = false
+    #endif
 
     var isOnTrial: Bool {
         guard let end = trialEndsAt else { return false }

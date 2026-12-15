@@ -118,8 +118,10 @@ struct NightView: View {
             UIApplication.shared.isIdleTimerDisabled = false
         }
         .sheet(isPresented: $isShowingTimePicker, onDismiss: {
-            // 「完了」を押さずスワイプで閉じても、変更済みの時刻を保存してOSに再予約する
+            // 保存と再予約はここだけで行う（「完了」でもスワイプで閉じても必ず通る）。
+            // 以前は「完了」でも同じことをしていて、2回ずつ走っていた
             appState.save()
+            appState.requestNotificationPermission() // 初回のみ許可ダイアログが出る
             appState.scheduleMorningAlarm()
         }) {
             // 時刻ピッカー (維持)
@@ -139,12 +141,7 @@ struct NightView: View {
                 ), displayedComponents: .hourAndMinute)
                 .datePickerStyle(.wheel).labelsHidden()
                 Button("完了") {
-                    isShowingTimePicker = false
-                    appState.save()
-
-                    // ★★★ 追加: ピッカーを閉じたら、OSに新しい時間を予約する ★★★
-                    appState.requestNotificationPermission() // 初回のみ許可ダイアログが出る
-                    appState.scheduleMorningAlarm()
+                    isShowingTimePicker = false // 保存と再予約は onDismiss で行う
                     UINotificationFeedbackGenerator().notificationOccurred(.success)
                 }.padding()
                 
@@ -358,6 +355,9 @@ struct NightView: View {
                         ForEach(SleepSoundManager.SleepSound.allCases) { sound in
                             Button(sound.rawValue) {
                                 appState.sleepSoundManager.selectedSound = sound
+                                // 選んだ音を次回も使う（以前は保存しておらず、起動のたびに焚き火に戻っていた）
+                                appState.userData.selectedSleepSound = sound.rawValue
+                                appState.save()
                                 if appState.sleepSoundManager.isPlaying {
                                     appState.sleepSoundManager.playSound(timerDuration: selectedTimerDuration)
                                 }

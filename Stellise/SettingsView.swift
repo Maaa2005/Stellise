@@ -40,6 +40,7 @@ struct SettingsView: View {
                         .tint(.appAccent)
                         .onChange(of: appState.userData.isSmartAlarmEnabled) { _, _ in
                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            appState.save() // 以前は保存しておらず、再起動で元に戻っていた
                         }
 
                     Toggle("就寝リマインダー", isOn: $appState.userData.isBedtimeReminderEnabled)
@@ -479,7 +480,7 @@ struct SettingsView: View {
 
     private var premiumLegalFooter: some View {
             VStack(alignment: .leading, spacing: 8) {
-                Text("プラン名称: Stellise Pro（月額）")
+                Text("プラン名称: Stellise Pro")
                 Text("価格と期間: \(displayPriceText)")
                 // ★追加: 自動更新の注意書き
                 Text("お支払いはiTunesアカウントに請求されます。期間終了の24時間前までに解約しない限り自動更新されます。")
