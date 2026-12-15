@@ -62,8 +62,15 @@ function entitlement_row(string $uid): ?array
         return $row;
     }
     $now = stellise_now();
+    // 同じ送信元から1日に何十人も新しく始まるのは、UIDを使い捨てて3朝無料を繰り返している印。
+    // その人は体験なしで始める（購入はできる）
+    $trialEnds = trial_end_for($now);
+    if (!ip_quota_consume('ip_new_trial')) {
+        $trialEnds = $now;
+        error_log('Stellise: 同じ送信元からの新しい体験が上限を超えた');
+    }
     $pdo->prepare('INSERT OR IGNORE INTO entitlements (uid, first_seen, trial_ends, purchase_expires, updated) VALUES (?, ?, ?, 0, ?)')
-        ->execute([$uid, $now, trial_end_for($now), $now]);
+        ->execute([$uid, $now, $trialEnds, $now]);
     $select->execute([$uid]);
     $row = $select->fetch(PDO::FETCH_ASSOC);
     return $row === false ? null : $row;
@@ -267,5 +274,8 @@ function premium_forget(string $uid): void
 {
     $pdo = premium_db();
     $pdo?->prepare('DELETE FROM entitlements WHERE uid = ?')->execute([$uid]);
-    $pdo?->prepare('DELETE FROM purchase_claims WHERE uid = ?')->execute([$uid]);
+    // 購入との紐付けは消さずに、UIDだけ元に戻せない形に置き換える。
+    // 消すと「削除→作り直し」で1つの購入を何人でも使い回せてしまう（MAX_UIDS_PER_PURCHASE の抜け道）
+    $pdo?->prepare('UPDATE OR IGNORE purchase_claims SET uid = ? WHERE uid = ?')
+        ->execute(['deleted:' . substr(hash('sha256', $uid), 0, 32), $uid]);
 }

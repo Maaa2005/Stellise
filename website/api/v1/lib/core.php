@@ -36,6 +36,8 @@ final class ApiRequest
         public readonly array $query = [],
         public readonly array $headers = [],
         public readonly string $body = '',
+        // 送信元IP（REMOTE_ADDR）。X-Forwarded-For は誰でも書けるので見ない
+        public readonly string $clientIp = '',
     ) {
     }
 
@@ -101,6 +103,8 @@ function stellise_config(): array
             $outside . DIRECTORY_SEPARATOR . 'stellise-service-account.json'
         ),
         'data_dir' => $pick('STELLISE_DATA_DIR', 'data_dir', $outside . DIRECTORY_SEPARATOR . 'stellise-data'),
+        // 管理用の合言葉（ヘルスチェックの詳細を見るため）。空なら詳細は誰にも返さない
+        'admin_token' => trim($pick('STELLISE_ADMIN_TOKEN', 'admin_token')),
         'bundle_id' => $pick('STELLISE_BUNDLE_ID', 'bundle_id', 'com.yuutokiwai.Stellise.dev'),
         // App Review と TestFlight はサンドボックス購入で動くので、既定で受け付ける
         'allow_sandbox' => $pick('STELLISE_ALLOW_SANDBOX', 'allow_sandbox', '1') !== '0',
@@ -200,7 +204,45 @@ function base64url_decode(string $data): string|false
     return base64_decode($padded, true);
 }
 
-/** 小さなファイルキャッシュ（公開鍵・アクセストークン用）。 */
+/**
+ * 送信元ごとの回数制限に使う鍵。IP そのものは保存せず、日ごとに変わる鍵付きハッシュにする
+ * （翌日には同じ人だと辿れない）。IPv6 は端末ごとにアドレスが変わるので /64 単位でまとめる。
+ * 空文字は「分からない」（テストやCLI）で、そのときは制限しない。
+ */
+function stellise_client_key(string $ip): string
+{
+    if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false) {
+        // 先頭64ビット（16桁の16進）だけ使う
+        $ip = 'v6:' . substr(bin2hex((string) inet_pton($ip)), 0, 16);
+    } elseif (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) === false) {
+        return '';
+    }
+    return 'ip:' . substr(hash_hmac('sha256', stellise_today_tokyo() . '|' . $ip, stellise_secret('ip-hash-key')), 0, 32);
+}
+
+/** データ置き場に、初回だけ作るランダムな秘密（設定ファイルに書かなくてよいもの）。 */
+function stellise_secret(string $name): string
+{
+    $file = stellise_data_dir() . DIRECTORY_SEPARATOR . 'secret-' . $name;
+    $value = is_file($file) ? trim((string) @file_get_contents($file)) : '';
+    if (strlen($value) >= 32) {
+        return $value;
+    }
+    $value = bin2hex(random_bytes(32));
+    $tmp = $file . '.' . bin2hex(random_bytes(4));
+    if (@file_put_contents($tmp, $value) !== false) {
+        @chmod($tmp, 0600);
+        // 同時に作られても、先に置かれた方を全員が使う
+        if (!@link($tmp, $file)) {
+            $existing = trim((string) @file_get_contents($file));
+            $value = strlen($existing) >= 32 ? $existing : $value;
+        }
+        @unlink($tmp);
+    }
+    return $value;
+}
+
+/** 小さなファイルキャッシュ（公開鍵・アクセストークン・天気用）。 */
 function stellise_cache_get(string $name): mixed
 {
     $file = stellise_data_dir() . DIRECTORY_SEPARATOR . 'cache-' . $name . '.json';

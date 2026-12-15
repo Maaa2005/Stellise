@@ -16,6 +16,43 @@ const DAILY_LIMITS = [
     'weather' => 200,         // 天気：フォアグラウンド復帰ごとに1回
 ];
 
+/**
+ * 送信元（IP）ごと・日ごとの上限（docs/decisions A-9）。
+ *
+ * 匿名UIDはいくらでも作り直せるので、UIDごとの上限だけでは使い捨てで抜けられる。
+ * 一方で、携帯回線や学校のWi-Fiでは大勢が同じIPを共有するので、1人分の何十倍もの余裕を持たせる。
+ * 普通の使い方では当たらず、スクリプトで大量に叩いたときだけ止まる値にしてある。
+ */
+const IP_DAILY_LIMITS = [
+    'ip_suggest_tasks' => 300,      // AIは一番高いので一番きつく
+    'ip_get_travel_time' => 2000,
+    'ip_get_weather' => 3000,
+    'ip_sync_entitlement' => 3000,
+    'ip_delete_account' => 30,
+    'ip_new_trial' => 20,           // 3朝無料を新しく始められる人数
+];
+const IP_DEFAULT_LIMIT = 3000;
+
+/** 今のリクエストの送信元の鍵（stellise_client_key）。handle_api が入れる */
+function current_client_key(?string $set = null): string
+{
+    static $key = '';
+    if ($set !== null) {
+        $key = $set;
+    }
+    return $key;
+}
+
+/** 送信元ごとの上限内なら1増やして true。送信元が分からないときは数えない */
+function ip_quota_consume(string $kind): bool
+{
+    $key = current_client_key();
+    if ($key === '') {
+        return true;
+    }
+    return quota_consume($key, $kind, IP_DAILY_LIMITS[$kind] ?? IP_DEFAULT_LIMIT);
+}
+
 function quota_db(): ?PDO
 {
     static $pdo = null;
@@ -50,13 +87,13 @@ function quota_migrate(PDO $pdo): void
 }
 
 /** 上限内なら1増やして true。DBが使えないときは課金APIを守るため false（拒否）。 */
-function quota_consume(string $uid, string $kind): bool
+function quota_consume(string $uid, string $kind, ?int $limit = null): bool
 {
     $pdo = quota_db();
     if ($pdo === null) {
         return false;
     }
-    $limit = DAILY_LIMITS[$kind] ?? 100;
+    $limit ??= DAILY_LIMITS[$kind] ?? 100;
     $day = stellise_today_tokyo();
     try {
         // BEGIN IMMEDIATE で書き込みロックを先に取り、同時リクエストでの数え漏れを防ぐ
