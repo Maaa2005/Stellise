@@ -2,6 +2,10 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
+	<key>Localization native development region</key>
+	<string>ja</string>
 	<key>NSAlarmKitUsageDescription</key>
 	<string>設定した時刻に確実にアラームを鳴らすために使用します。</string>
 	<key>NSSupportsLiveActivities</key>
@@ -10,8 +14,6 @@
 	<array>
 		<string>audio</string>
 	</array>
-	<key>Localization native development region</key>
-	<string>ja</string>
 	<key>UILaunchScreen</key>
 	<dict>
 		<key>UILaunchScreen</key>
