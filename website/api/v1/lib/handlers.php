@@ -389,25 +389,49 @@ function api_suggest_tasks(ApiRequest $request, string $uid): ApiResponse
         return ApiResponse::error(429, 'Too Many Requests');
     }
 
-    $model = $isPremium ? $config['gemini_model_premium'] : $config['gemini_model_free'];
+    $prompt = build_task_prompt($payload, $isPremium);
+    $models = array_values(array_unique([
+        $isPremium ? $config['gemini_model_premium'] : $config['gemini_model_free'],
+        $config['gemini_model_fallback'],
+    ]));
+    // アプリは60秒で諦めるので、サーバー側は全体で45秒に収める
+    $deadline = microtime(true) + 45;
+    foreach ($models as $i => $model) {
+        $remaining = (int) floor($deadline - microtime(true));
+        if ($remaining < 5) {
+            break;
+        }
+        $started = microtime(true);
+        $tasks = gemini_generate_tasks($model, $prompt, min($i === 0 ? 25 : 20, $remaining));
+        // どのモデルが何秒かかったかだけを残す（中身は残さない）。モデル選びの判断材料にする
+        error_log(sprintf('Stellise Gemini %s %s %.1fs', $model, $tasks === null ? 'failed' : 'ok', microtime(true) - $started));
+        if ($tasks !== null) {
+            return ApiResponse::json(200, sanitize_tasks($tasks));
+        }
+    }
+    // 空配列ではなく 502 を返し、アプリが「AIに繋がらなかった」と表示できるようにする
+    return ApiResponse::error(502, 'AI Unavailable');
+}
+
+/** Gemini にタスクを作らせる。失敗・時間切れ・形が違うときは null。 */
+function gemini_generate_tasks(string $model, string $prompt, int $timeout): ?array
+{
     $response = stellise_http_json(
         'POST',
         'https://generativelanguage.googleapis.com/v1beta/models/' . rawurlencode($model) . ':generateContent',
-        ['x-goog-api-key: ' . $config['gemini_api_key']],
+        ['x-goog-api-key: ' . stellise_config()['gemini_api_key']],
         [
-            'contents' => [['role' => 'user', 'parts' => [['text' => build_task_prompt($payload, $isPremium)]]]],
+            'contents' => [['role' => 'user', 'parts' => [['text' => $prompt]]]],
             'generationConfig' => ['responseMimeType' => 'application/json'],
         ],
-        25
+        $timeout
     );
     $text = $response['json']['candidates'][0]['content']['parts'][0]['text'] ?? null;
     $tasks = is_string($text) ? json_decode($text, true) : null;
     if ($response['status'] !== 200 || !is_array($tasks) || !array_is_list($tasks)) {
-        error_log('Stellise Gemini error: status=' . $response['status']);
-        // 空配列ではなく 502 を返し、アプリが「AIに繋がらなかった」と表示できるようにする
-        return ApiResponse::error(502, 'AI Unavailable');
+        return null;
     }
-    return ApiResponse::json(200, sanitize_tasks($tasks));
+    return $tasks;
 }
 
 function api_delete_account(ApiRequest $request, string $uid): ApiResponse

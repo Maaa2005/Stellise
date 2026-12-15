@@ -86,8 +86,12 @@ function stellise_config(): array
 
     $config = [
         'gemini_api_key' => $pick('GEMINI_API_KEY', 'gemini_api_key'),
-        'gemini_model_free' => $pick('STELLISE_MODEL_FREE', 'tasks_model_free', 'gemini-flash-lite-latest'),
-        'gemini_model_premium' => $pick('STELLISE_MODEL_PREMIUM', 'tasks_model_premium', 'gemini-flash-latest'),
+        // 既定は、サポートチャットで本番運用できている速いモデル。
+        // gemini-flash-latest（考えてから答える型）は長い日本語の指示で25秒を超え、全員が失敗していた（2026-12-15 本番で確認）
+        'gemini_model_free' => $pick('STELLISE_MODEL_FREE', 'tasks_model_free', 'gemini-3.5-flash-lite'),
+        'gemini_model_premium' => $pick('STELLISE_MODEL_PREMIUM', 'tasks_model_premium', 'gemini-3.5-flash-lite'),
+        // 1つ目のモデルが失敗・時間切れのときに使う。サポートチャットの設定（gemini_model）を流用する
+        'gemini_model_fallback' => $pick('STELLISE_MODEL_FALLBACK', 'gemini_model', 'gemini-3.5-flash-lite'),
         'openweather_api_key' => $pick('OPENWEATHER_API_KEY', 'openweather_api_key'),
         'google_maps_api_key' => $pick('GOOGLE_MAPS_API_KEY', 'google_maps_api_key'),
         'firebase_project_id' => $pick('FIREBASE_PROJECT_ID', 'firebase_project_id'),

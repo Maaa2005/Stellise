@@ -56,7 +56,7 @@ function setup(array $fake = [], ?string $dir = null): void
     $GLOBALS['stellise_now'] = NOW;
     unset($GLOBALS['stellise_apple_root']);
     $GLOBALS['stellise_config_override'] = [
-        'gemini_api_key' => 'g', 'gemini_model_free' => 'lite', 'gemini_model_premium' => 'flash',
+        'gemini_api_key' => 'g', 'gemini_model_free' => 'lite', 'gemini_model_premium' => 'flash', 'gemini_model_fallback' => 'backup',
         'openweather_api_key' => 'w', 'google_maps_api_key' => 'm',
         'firebase_project_id' => PROJECT, 'service_account_path' => $dataDir . '/sa.json',
         'data_dir' => $dir, 'bundle_id' => 'com.yuutokiwai.Stellise.dev', 'allow_sandbox' => true,
@@ -240,9 +240,20 @@ $tests['タスク：購入済みは執事モードで好みを渡す'] = functio
     $prompt = json_decode($gemini[2], true)['contents'][0]['parts'][0]['text'];
     assert(str_contains($prompt, '執事') && str_contains($prompt, '瞑想') && str_contains($prompt, '小雨'));
 };
-$tests['タスク：Geminiが落ちたら502（アプリはフォールバックへ）'] = function () use ($validBody) {
+$tests['タスク：1つ目のモデルが失敗したら予備のモデルで作り直す'] = function () use ($validBody) {
+    setup([
+        '/models/flash:' => ['status' => 0, 'body' => ''],   // 時間切れ
+        '/models/backup:' => gemini_reply([['title' => '水を飲む', 'time' => '06:30', 'duration' => '2 min']]),
+    ]);
+    as_user('paid');
+    $r = call('POST', '/suggest_tasks', [], make_token(), $validBody);
+    assert($r->status === 200 && $r->body[0]['title'] === '水を飲む');
+    assert(called('/models/flash:') === 1 && called('/models/backup:') === 1);
+};
+$tests['タスク：予備も含めて全部失敗したら502（アプリはフォールバックへ）'] = function () use ($validBody) {
     setup(['generativelanguage' => ['status' => 500, 'body' => 'oops']]);
     assert(call('POST', '/suggest_tasks', [], make_token(), $validBody)->status === 502);
+    assert(called('generativelanguage') === 2);
 };
 $tests['タスク：不正な入力は400でGeminiを呼ばない'] = function () {
     setup();

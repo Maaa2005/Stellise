@@ -661,14 +661,10 @@ class AppState: ObservableObject {
               let location = targetEvent.location, !location.isEmpty,
               let currentLoc = locationManager.lastKnownLocation else { return }
         
-        let originStr = "\(currentLoc.latitude),\(currentLoc.longitude)"
         var newTravelSeconds: Int? = nil
         
-        if userData.travelMode == "transit" {
-            newTravelSeconds = await fetchTravelTime(origin: originStr, destination: location, mode: "transit", isPremium: true)
-        } else {
-            newTravelSeconds = await MapKitHelper.calculateTravelTime(from: currentLoc, to: location, mode: userData.travelMode)
-        }
+        // 電車も含め、出発までの再計算は端末内の MapKit で行う（Google は日本の電車経路に非対応）
+        newTravelSeconds = await MapKitHelper.calculateTravelTime(from: currentLoc, to: location, mode: userData.travelMode)
         
         guard let travelSeconds = newTravelSeconds else { return }
         let newDepartureDate = targetEvent.startDate.addingTimeInterval(-Double(travelSeconds))
@@ -799,7 +795,10 @@ class AppState: ObservableObject {
     }
     
     func fetchTravelTime(origin: String, destination: String, mode: String, isPremium: Bool) async -> Int {
-        if !isPremium {
+        // 電車は Google Maps の API が日本の経路に対応していない（常に経路不明になる）。
+        // Apple の MapKit は日本の電車の所要時間を出せるので、電車は無料・Pro とも端末内で計算する。
+        // Google は渋滞を反映できる車・徒歩にだけ使う（docs/decisions C-5）
+        if !isPremium || mode == "transit" {
             if let currentLoc = locationManager.lastKnownLocation {
                 if let seconds = await MapKitHelper.calculateTravelTime(from: currentLoc, to: destination, mode: mode) {
                     await MainActor.run {
