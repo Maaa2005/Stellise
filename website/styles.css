@@ -589,3 +589,17 @@ linear-gradient(155deg,#080b16 0%,#10162a 54%,#242443 100%)}
 @media(prefers-reduced-motion:reduce){
   .hero{--phone-opacity:1;--rail-opacity:1;--copy-opacity:1;--morning-label-opacity:1}
 }
+
+/* 2026-12 トップの一番上（暗い夜空の上）では、ヘッダーの文字とメニューを白くする。
+   以前は黒のままで、ロゴの文字とスマホのメニューボタンがほとんど見えなかった */
+body[data-page="home"] .site-header:not(.scrolled) .brand{color:#fff}
+body[data-page="home"] .site-header:not(.scrolled) .menu-button span{background:#fff}
+@media(min-width:901px){
+  body[data-page="home"] .site-header:not(.scrolled) nav a:not(.nav-cta){color:rgba(255,255,255,.78)}
+  body[data-page="home"] .site-header:not(.scrolled) .nav-cta{background:#fff;color:var(--ink)}
+}
+/* 見出し「起きられない朝を、」（9文字）が 390px 幅の画面で1行に収まる大きさ */
+@media(max-width:650px){
+  .hero h1{font-size:clamp(32px,10.2vw,64px)}
+}
+.hero-actions>p strong{white-space:nowrap}

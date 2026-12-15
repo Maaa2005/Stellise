@@ -279,6 +279,9 @@ final class SoundAnalyzer: NSObject, ObservableObject {
 
     func startAnalyzing() async {
         guard !isAnalyzing else { return }
+        #if DEBUG
+        if DemoScene.current != nil { return }  // スクリーンショット用の場面ではマイクを使わない
+        #endif
         let runID = UUID()
         lifecycleID = runID
 

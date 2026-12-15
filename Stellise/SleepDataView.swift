@@ -131,7 +131,7 @@ struct SleepDataView: View {
     private var weekRings: [(label: String, score: Int?, isToday: Bool)] {
         let labels = ["M", "T", "W", "T", "F", "S", "S"]
         let calendar = Calendar.current
-        let today = calendar.startOfDay(for: Date())
+        let today = calendar.startOfDay(for: AppClock.now())
         let weekday = calendar.component(.weekday, from: today)
         let daysSinceMonday = (weekday + 5) % 7
         let monday = calendar.date(byAdding: .day, value: -daysSinceMonday, to: today) ?? today
