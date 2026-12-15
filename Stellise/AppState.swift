@@ -206,6 +206,14 @@ class AppState: ObservableObject {
         f.dateFormat = "HH:mm"
         return f
     }()
+    /// AI に渡す日時。Date.description は UTC（例: 前日 23:10 +0000）になり、
+    /// 朝の予定が夜の時刻として伝わってタスクが全部捨てられていた（2026-12-15 本番で確認）。端末の現地時刻で渡す
+    static let aiDateTimeFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "ja_JP")
+        f.dateFormat = "M月d日 HH:mm"
+        return f
+    }()
     // ==========================================
         // MARK: - フィードバック保存機能
         // ==========================================
@@ -396,8 +404,8 @@ class AppState: ObservableObject {
             let calendarEventsForAI = events.map { event in
                 CalendarEventForAI(
                     title: event.title ?? "予定",
-                    start: event.startDate.description,
-                    end: event.endDate.description
+                    start: AppState.aiDateTimeFormatter.string(from: event.startDate),
+                    end: AppState.aiDateTimeFormatter.string(from: event.endDate)
                 )
             }
             
@@ -410,7 +418,7 @@ class AppState: ObservableObject {
             let departureTimeStrForAI: String
 
             if isBasedOnEvent {
-                departureTimeStrForAI = departureTime.description
+                departureTimeStrForAI = AppState.aiDateTimeFormatter.string(from: departureTime)
             } else {
                 // Geminiに「予定がない」ことを教え込み、起床時間から1時間で完了するタスクのみを生成させる
                 departureTimeStrForAI = "本日は予定なし。出発タスクは不要です。\(AppState.hhmmFormatter.string(from: departureTime))までに完了する約1時間の朝のルーティンを生成してください。"
@@ -459,7 +467,10 @@ class AppState: ObservableObject {
                 
                 if suggestedTasks.isEmpty {
                     debugLog("⚠️ AIが空リストを返却 -> フォールバック実行")
-                    generateFallbackTasks(departureTime: departureTime)
+                    generateFallbackTasks(
+                        departureTime: departureTime,
+                        notice: "AIの提案がうまく作れなかったので、いつもの順番で並べました"
+                    )
                     return
                 }
                 

@@ -218,6 +218,7 @@ $tests['タスク：無料は lite モデル、結果を整える'] = function (
         ['title' => '水を飲む', 'time' => '06:30', 'duration' => '2 min'],
         ['title' => '起きる', 'time' => '06:00', 'duration' => '1 min'],
         ['title' => '夜の散歩', 'time' => '21:00', 'duration' => '5 min'],
+        ['title' => '深夜の作業', 'time' => '03:30', 'duration' => '5 min'],
         ['title' => '朝食', 'time' => '07:00', 'duration' => '90 min'],
     ])]);
     as_user('free');
@@ -225,6 +226,12 @@ $tests['タスク：無料は lite モデル、結果を整える'] = function (
     assert($r->status === 200);
     assert(array_column($r->body, 'title') === ['水を飲む', '朝食']);
     assert($r->body[1]['duration'] === '30 min' && $r->body[0]['source'] === 'ai');
+};
+$tests['タスク：午後の予定に向けた準備（13時台）は残す'] = function () use ($validBody) {
+    setup(['generativelanguage' => gemini_reply([['title' => '昼食', 'time' => '12:30', 'duration' => '15 min'], ['title' => '出発準備', 'time' => '13:40', 'duration' => '5 min']])]);
+    as_user('free');
+    $r = call('POST', '/suggest_tasks', [], make_token(), $validBody);
+    assert(array_column($r->body, 'title') === ['昼食', '出発準備']);
     global $calls;
     $gemini = array_values(array_filter($calls, static fn ($c) => str_contains($c[1], 'generativelanguage')))[0];
     assert(str_contains($gemini[1], '/models/lite:'));

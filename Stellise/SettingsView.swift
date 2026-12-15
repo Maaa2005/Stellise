@@ -467,7 +467,7 @@ struct SettingsView: View {
                     Link("利用規約(EULA)", destination: URL(string: "https://www.apple.com/legal/internet-services/itunes/dev/stdeula/")!)
                         .foregroundStyle(.appAccent)
                     
-                    Link("プライバシーポリシー", destination: URL(string: "https://dusty-jobaria-c70.notion.site/Stellise-3297d70e2c8c80e59cb0c9bd2fb0c008")!)
+                    Link("プライバシーポリシー", destination: URL(string: "https://stellise-app.com/privacy.html")!)
                         .foregroundStyle(.appAccent)
                     
                     Link("サブスクリプションの管理・解約", destination: URL(string: "https://apps.apple.com/account/subscriptions")!)

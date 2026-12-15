@@ -165,8 +165,10 @@ function sanitize_tasks(array $tasks): array
         if (!preg_match('/^([01]?\d|2[0-3]):([0-5]\d)$/', $time, $m)) {
             continue;
         }
+        // 深夜（20時〜4時）だけ捨てる。以前は4〜12時以外を捨てていたため、
+        // 午後に予定がある日（大学の3限など）の提案が全部消えていた
         $hour = (int) $m[1];
-        if ($hour < 4 || $hour > 12) {
+        if ($hour < 4 || $hour >= 20) {
             continue;
         }
         $minutes = preg_match('/\d+/', (string) ($task['duration'] ?? ''), $d) ? max(1, min((int) $d[0], 30)) : 5;

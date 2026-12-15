@@ -19,9 +19,20 @@ struct PremiumIntroView: View {
     
     // EULAとプライバシーポリシーのURL
     let eulaURL = URL(string: "https://www.apple.com/legal/internet-services/itunes/dev/stdeula/")!
-    let privacyURL = URL(string: "https://dusty-jobaria-c70.notion.site/Stellise-3297d70e2c8c80e59cb0c9bd2fb0c008")!
+    let privacyURL = URL(string: "https://stellise-app.com/privacy.html")!
     
     var body: some View {
+        // 文言を省略しない代わりに、小さい画面では縦にスクロールできるようにする（大きい画面では今まで通り中央に配置）
+        GeometryReader { proxy in
+            ScrollView(.vertical, showsIndicators: false) {
+                content
+                    .frame(minHeight: proxy.size.height)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+        }
+    }
+
+    private var content: some View {
         VStack(spacing: 20) {
             Spacer()
             
@@ -37,6 +48,8 @@ struct PremiumIntroView: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
+                    // 縦に詰まると1行に省略されてしまうので、必ず全文を表示する
+                    .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal)
             }
             
@@ -87,6 +100,8 @@ struct PremiumIntroView: View {
                     .font(.caption2)
                     .foregroundColor(.secondary)
                     .multilineTextAlignment(.center)
+                    // 価格・期間・自動更新の説明は全文が見えないと審査で差し戻される（ガイドライン 3.1.2）
+                    .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal)
             }
 
