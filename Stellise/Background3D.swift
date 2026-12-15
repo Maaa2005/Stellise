@@ -33,6 +33,9 @@ struct Background3DView: View {
     /// 夜間なのに時間帯だけで `.night` に丸められず実際の天気(雨/曇り/雪)を出す場合、
     /// 深夜らしい暗さを保つための追加の暗転オーバーレイ。
     var nightBoost: Bool = false
+    /// 見えていないとき（うつ伏せ・アプリが裏・別のページ）は描画を完全に止める（Issue #18）。
+    /// 以前は黒い板を上に重ねるだけで、裏で SceneKit と雲・雨のアニメが動き続けていた
+    var isPaused: Bool = false
 
     var body: some View {
         ZStack {
@@ -43,13 +46,13 @@ struct Background3DView: View {
             // 3Dレイヤー（透過SCNView）。10分ごとに現在時刻を反映し、天体を弧上で動かす。
             // ※ ignoresSafeArea は TimelineView 自体に付ける（内側だと SCNView が上端で切れる）。
             TimelineView(.periodic(from: .now, by: 600)) { context in
-                CelestialSceneView(condition: condition, hour: Self.hour(from: context.date))
+                CelestialSceneView(condition: condition, hour: Self.hour(from: context.date), isPaused: isPaused)
                     .allowsHitTesting(false)
             }
             .ignoresSafeArea()
 
             // 天気オーバーレイ（曇り=雲、雨=雲＋雨）
-            WeatherOverlayView(condition: condition)
+            WeatherOverlayView(condition: condition, isPaused: isPaused)
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
 
@@ -81,6 +84,7 @@ struct Background3DView: View {
 private struct CelestialSceneView: UIViewRepresentable {
     let condition: WeatherCondition
     let hour: Double
+    let isPaused: Bool
 
     func makeUIView(context: Context) -> SCNView {
         let view = SCNView()
@@ -88,15 +92,25 @@ private struct CelestialSceneView: UIViewRepresentable {
         view.allowsCameraControl = false
         view.autoenablesDefaultLighting = false
         view.isUserInteractionEnabled = false
-        view.antialiasingMode = .multisampling4X
-        view.rendersContinuously = true        // 自転アニメ用
-        view.preferredFramesPerSecond = 30     // 背景なので省電力
+        // 背景の球と光の板だけなので 2X で見た目は変わらない（4X は描画コストが倍）
+        view.antialiasingMode = .multisampling2X
+        // 常時描画はしない。月の自転・星の瞬き・天体の移動など、シーンが動いているときだけ描く。
+        // 太陽（自転なし・瞬く星なし）は10分ごとの移動の3秒だけ描けばよい
+        view.rendersContinuously = false
+        view.preferredFramesPerSecond = 20     // 自転は140秒で1周、瞬きは数秒。20fpsで十分滑らか
 
         let scene = SceneBuilder.makeScene(for: condition, hour: hour)
         view.scene = scene.scene
         context.coordinator.condition = condition
         context.coordinator.body = scene.body
+        Self.applyPause(isPaused, to: view)
         return view
+    }
+
+    /// 止めるときは、アクション（自転・瞬き）も描画も止める
+    private static func applyPause(_ paused: Bool, to view: SCNView) {
+        view.scene?.isPaused = paused
+        view.isPlaying = !paused
     }
 
     func updateUIView(_ view: SCNView, context: Context) {
@@ -106,8 +120,15 @@ private struct CelestialSceneView: UIViewRepresentable {
             let scene = SceneBuilder.makeScene(for: condition, hour: hour)
             view.scene = scene.scene
             context.coordinator.body = scene.body
+            Self.applyPause(isPaused, to: view)
             return
         }
+        if context.coordinator.isPaused != isPaused {
+            context.coordinator.isPaused = isPaused
+            Self.applyPause(isPaused, to: view)
+        }
+        // 止まっている間は位置も動かさない（戻ったときの次の更新で合わせる）
+        guard !isPaused else { return }
         // 時刻変化（10分ごと）→ 天体だけを新しい弧上の位置へゆっくり移動
         let isNight = condition == .night
         let target = SceneBuilder.celestialPosition(hour: hour, isNight: isNight)
@@ -120,6 +141,7 @@ private struct CelestialSceneView: UIViewRepresentable {
 
     final class Coordinator {
         var condition: WeatherCondition
+        var isPaused = false
         weak var body: SCNNode?     // 天体ノード（位置更新用）
         init(condition: WeatherCondition) { self.condition = condition }
     }
@@ -388,7 +410,24 @@ private enum SceneBuilder {
     /// 太陽用グロウ。iOS天気アプリ風の「自然なフレア」。
     /// 大きく柔らかいブルーム＋かすかなハローリング＋ごく控えめな斜めストリームで、
     /// 真円ののっぺり感も派手なスパイクも避け、空に溶ける自然な光にする。
+    /// 生成した光・月の画像を使い回す。以前は天気が変わるたびに作り直していて、
+    /// 起動時の preheat() も作って捨てるだけで効いていなかった。NSCache はスレッドセーフ
+    private static let imageCache = NSCache<NSString, UIImage>()
+
+    private static func cachedImage(_ key: String, make: () -> UIImage) -> UIImage {
+        if let image = imageCache.object(forKey: key as NSString) { return image }
+        let image = make()
+        imageCache.setObject(image, forKey: key as NSString)
+        return image
+    }
+
     private static func sunGlowImage(color: UIColor, peakAlpha: CGFloat, size: CGFloat = 512) -> UIImage {
+        cachedImage("sun|\(color)|\(peakAlpha)|\(size)") {
+            makeSunGlowImage(color: color, peakAlpha: peakAlpha, size: size)
+        }
+    }
+
+    private static func makeSunGlowImage(color: UIColor, peakAlpha: CGFloat, size: CGFloat) -> UIImage {
         let hotCore = mix(color, with: .white, t: 0.85)
         let space = CGColorSpaceCreateDeviceRGB()
         let center = CGPoint(x: size / 2, y: size / 2)
@@ -445,6 +484,12 @@ private enum SceneBuilder {
 
     /// 中心ほど白熱し、外周で `color` に透けていく放射状グラデ画像（大気散乱っぽい多層ハロー）。
     private static func radialGlowImage(color: UIColor, peakAlpha: CGFloat, size: CGFloat = 320) -> UIImage {
+        cachedImage("glow|\(color)|\(peakAlpha)|\(size)") {
+            makeRadialGlowImage(color: color, peakAlpha: peakAlpha, size: size)
+        }
+    }
+
+    private static func makeRadialGlowImage(color: UIColor, peakAlpha: CGFloat, size: CGFloat) -> UIImage {
         let hotCore = mix(color, with: .white, t: 0.6)   // 中心は白寄りに熱く
         let renderer = UIGraphicsImageRenderer(size: CGSize(width: size, height: size))
         return renderer.image { ctx in
@@ -482,6 +527,10 @@ private enum SceneBuilder {
 
     /// 基本テクスチャを月色で乗算した結果を返す（条件ごとの色味に対応）。
     private static func tintedMoonTexture(_ tint: UIColor) -> UIImage {
+        cachedImage("moon|\(tint)") { makeTintedMoonTexture(tint) }
+    }
+
+    private static func makeTintedMoonTexture(_ tint: UIColor) -> UIImage {
         let img = baseMoonTexture
         let renderer = UIGraphicsImageRenderer(size: img.size)
         return renderer.image { ctx in
@@ -567,21 +616,22 @@ private enum SceneBuilder {
 /// 3D天体レイヤーの上に重ねる天気表現。曇り＝立体的な雲、雨＝雲＋降雨＋画面の水滴、雪＝雲＋降雪。
 private struct WeatherOverlayView: View {
     let condition: WeatherCondition
+    let isPaused: Bool
 
     var body: some View {
         switch condition {
         case .cloudy:
-            CloudLayer(style: .overcast)
+            CloudLayer(style: .overcast, isPaused: isPaused)
         case .rain:
             ZStack {
-                CloudLayer(style: .storm)   // 奥: 厚い雨雲（雲数を増やす）
-                RainLayer()              // 中: 降る雨
-                RainGlassLayer()         // 最前面: 画面(ガラス)に当たって垂れる水滴
+                CloudLayer(style: .storm, isPaused: isPaused)   // 奥: 厚い雨雲（雲数を増やす）
+                RainLayer(isPaused: isPaused)                    // 中: 降る雨
+                RainGlassLayer(isPaused: isPaused)               // 最前面: 画面(ガラス)に当たって垂れる水滴
             }
         case .snow:
             ZStack {
-                CloudLayer(style: .overcast)   // 奥: 雪空の一面曇り
-                SnowLayer()                    // 手前: 降る雪
+                CloudLayer(style: .overcast, isPaused: isPaused)   // 奥: 雪空の一面曇り
+                SnowLayer(isPaused: isPaused)                      // 手前: 降る雪
             }
         default:
             Color.clear
@@ -600,6 +650,12 @@ private enum CloudStyle {
 /// ボリュームを出す。数塊を異なる速度でパララックス的にゆっくり流す。
 private struct CloudLayer: View {
     let style: CloudStyle
+    let isPaused: Bool
+
+    /// 雲塊ごとの画像（seed → 画像）。画面サイズが変わったときだけ作り直す。
+    /// 以前は毎フレーム、雲塊ごとに30個前後の放射グラデを描き、画面全体に blur をかけていた
+    @State private var sprites: [UInt64: Image] = [:]
+    @State private var spriteBaseWidth: CGFloat = 0
 
     /// 雨雲(storm)のみ暗い色調パレットを使う。晴れ間の薄雲(fair)・どんより曇り(overcast)は明るい色調。
     private var isDarkPalette: Bool { style == .storm }
@@ -660,34 +716,75 @@ private struct CloudLayer: View {
     }
 
     var body: some View {
-        TimelineView(.animation) { tl in
-            Canvas { ctx, size in
-                let t = CGFloat(tl.date.timeIntervalSinceReferenceDate)
+        GeometryReader { geo in
+            // 雲は1秒に数ptしか動かないので 15fps で十分
+            TimelineView(.animation(minimumInterval: 1.0 / 15, paused: isPaused)) { tl in
+                Canvas { ctx, size in
+                    let t = CGFloat(tl.date.timeIntervalSinceReferenceDate)
 
-                // 雨・曇りは空全体を雲が覆っている想定。個々の雲塊だけだと隙間がスカスカに
-                // 見えるので、先に画面全体を薄い曇りベースで塗って隙間をなくす。
-                if let washColor {
-                    ctx.fill(Path(CGRect(origin: .zero, size: size)),
-                              with: .color(washColor.opacity(washOpacity)))
-                }
+                    // 雨・曇りは空全体を雲が覆っている想定。個々の雲塊だけだと隙間がスカスカに
+                    // 見えるので、先に画面全体を薄い曇りベースで塗って隙間をなくす。
+                    if let washColor {
+                        ctx.fill(Path(CGRect(origin: .zero, size: size)),
+                                  with: .color(washColor.opacity(washOpacity)))
+                    }
 
-                for cloud in clouds {
-                    // 一方向にゆっくり流して画面外で折り返す（折返しはオフスクリーンで起こる）
-                    let frac = (cloud.x + t * cloud.speed).truncatingRemainder(dividingBy: 1.0)
-                    let cx = frac * (size.width * 1.6) - size.width * 0.3
-                    // 下にいくほど薄くフェード（上=濃い、下=淡い）。ただし雨/曇りは空全体を覆うため
-                    // 下限を高めに保ち、画面下部まで雲が透けすぎないようにする。
-                    let fade = max(minFade, min(1.0, 1.18 - cloud.y * 1.0))
-                    ctx.drawLayer { layer in
-                        layer.opacity = fade
-                        drawCloud(layer, size: size, cx: cx, cy: cloud.y * size.height,
-                                  scale: cloud.scale, aspect: cloud.aspect, seed: cloud.seed)
+                    for cloud in clouds {
+                        guard let sprite = sprites[cloud.seed] else { continue }
+                        // 一方向にゆっくり流して画面外で折り返す（折返しはオフスクリーンで起こる）
+                        let frac = (cloud.x + t * cloud.speed).truncatingRemainder(dividingBy: 1.0)
+                        let cx = frac * (size.width * 1.6) - size.width * 0.3
+                        // 下にいくほど薄くする処理は、画像を作るときに焼き込んである
+                        ctx.draw(sprite, at: CGPoint(x: cx, y: cloud.y * size.height), anchor: .center)
                     }
                 }
             }
-            .blur(radius: 8)   // 輪郭を羽毛状にぼかす（はっきりした縁をなくす）
+            .onAppear { renderSprites(screenWidth: geo.size.width) }
+            .onChange(of: geo.size.width) { _, width in renderSprites(screenWidth: width) }
         }
         .allowsHitTesting(false)
+    }
+
+    /// 雲塊ごとの画像の大きさ（中心から端まで）。パフの散らばり＋最大半径＋ぼかしの余白
+    private func spriteHalfSize(baseW: CGFloat, aspect: CGFloat) -> CGSize {
+        let blurMargin: CGFloat = 8 * 3
+        let halfW = max(baseW * 0.85 * aspect + baseW * 0.72, baseW * 1.1 * aspect) + blurMargin
+        let halfH = baseW * (0.5 / aspect + 1.0) + blurMargin
+        return CGSize(width: halfW, height: halfH)
+    }
+
+    /// 雲塊を1つずつ画像にする。ぼかしも画像の中で済ませる（毎フレームの全画面 blur をなくす）。
+    /// 雲はもともとぼけているので、等倍（scale 1）でも見た目は変わらず、メモリも小さい
+    @MainActor
+    private func renderSprites(screenWidth: CGFloat) {
+        guard screenWidth > 0, abs(screenWidth - spriteBaseWidth) > 0.5 else { return }
+        spriteBaseWidth = screenWidth
+        let screen = CGSize(width: screenWidth, height: screenWidth * 2)
+        var rendered: [UInt64: Image] = [:]
+        for cloud in clouds {
+            let baseW = screenWidth * 0.26 * cloud.scale
+            let half = spriteHalfSize(baseW: baseW, aspect: cloud.aspect)
+            // 下にいくほど薄くフェード（上=濃い、下=淡い）。ただし雨/曇りは空全体を覆うため
+            // 下限を高めに保ち、画面下部まで雲が透けすぎないようにする。
+            let fade = max(minFade, min(1.0, 1.18 - cloud.y * 1.0))
+            let sprite = Canvas { ctx, size in
+                ctx.addFilter(.blur(radius: 8))   // 輪郭を羽毛状にぼかす（はっきりした縁をなくす）
+                // drawLayer にまとめて、ぼかしを雲1つ分に1回だけかける
+                ctx.drawLayer { layer in
+                    // 薄さは雲全体ではなく、パフ1つ1つにかける（元の描き方と同じ。重なりが濃く残る）
+                    layer.opacity = fade
+                    drawCloud(layer, size: screen, cx: size.width / 2, cy: size.height / 2,
+                              scale: cloud.scale, aspect: cloud.aspect, seed: cloud.seed)
+                }
+            }
+            .frame(width: half.width * 2, height: half.height * 2)
+            let renderer = ImageRenderer(content: sprite)
+            renderer.scale = 1
+            if let image = renderer.uiImage {
+                rendered[cloud.seed] = Image(uiImage: image)
+            }
+        }
+        sprites = rendered
     }
 
     /// 1つの雲塊を「連続した土台→下の陰り→上の明部」の3層で描く。
@@ -755,8 +852,10 @@ private struct CloudLayer: View {
 /// ふわふわ舞い落ちる雪。RainLayerと同じくCanvas+TimelineViewで毎フレーム描画。
 /// 雨よりずっとゆっくり落ち、横風でsin状に揺れながら漂う。画面下端で上へ折り返す。
 private struct SnowLayer: View {
+    let isPaused: Bool
+
     var body: some View {
-        TimelineView(.animation) { tl in
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: isPaused)) { tl in
             Canvas { ctx, size in
                 let t = CGFloat(tl.date.timeIntervalSinceReferenceDate)
                 let span = size.height + 40
@@ -790,8 +889,10 @@ private struct SnowLayer: View {
 
 /// 斜めに降る雨。Canvasで毎フレーム描画（列は固定、時間で落下）。
 private struct RainLayer: View {
+    let isPaused: Bool
+
     var body: some View {
-        TimelineView(.animation) { tl in
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: isPaused)) { tl in
             Canvas { ctx, size in
                 let t = CGFloat(tl.date.timeIntervalSinceReferenceDate)
                 let span = size.height + 60
@@ -816,11 +917,28 @@ private struct RainLayer: View {
 /// 画面(ガラス)に当たって流れ落ちる水滴。付着した細かい滴＋濡れ筋を引いて滑り落ちる滴。
 /// 「雨が画面に当たって垂れる」窓越しの表現。
 private struct RainGlassLayer: View {
-    var body: some View {
-        TimelineView(.animation) { tl in
-            Canvas { ctx, size in
-                let t = CGFloat(tl.date.timeIntervalSinceReferenceDate)
+    let isPaused: Bool
 
+    var body: some View {
+        ZStack {
+            // 動かない付着滴（62個）は一度だけ描いて、その絵を使い回す（drawingGroup で1枚に焼く）。
+            // 以前は落ちる滴と一緒に毎フレーム描き直していた
+            Canvas { ctx, size in
+                drawStaticDroplets(ctx, size: size)
+            }
+            .drawingGroup()
+
+            // 落ちる滴だけを毎フレーム描く
+            TimelineView(.animation(minimumInterval: 1.0 / 30, paused: isPaused)) { tl in
+                Canvas { ctx, size in
+                    drawFallingDrips(ctx, size: size, t: CGFloat(tl.date.timeIntervalSinceReferenceDate))
+                }
+            }
+        }
+        .allowsHitTesting(false)
+    }
+
+    private func drawStaticDroplets(_ ctx: GraphicsContext, size: CGSize) {
                 // 1. ガラスに付着した細かい水滴（点在）。ほぼ小粒で、ごく一部だけ少し大きい。
                 var rng = SeededRandom(seed: 4242)
                 for _ in 0..<58 {
@@ -839,7 +957,9 @@ private struct RainGlassLayer: View {
                     let r = 4.5 + CGFloat(rngH.next()) * 3   // 4.5..7.5
                     drawDroplet(ctx, x: x, y: y, r: r)
                 }
+    }
 
+    private func drawFallingDrips(_ ctx: GraphicsContext, size: CGSize, t: CGFloat) {
                 // 3. 下へ滑り落ちる水滴。下が丸く上へ細く伸びる「しずく型」で垂れる感じを出す。
                 var rng2 = SeededRandom(seed: 99)
                 let span = size.height + 160
@@ -864,9 +984,6 @@ private struct RainGlassLayer: View {
                                lineWidth: max(1.0, headR * 0.4))
                     drawDrip(ctx, x: x, y: y, headR: headR, bodyLen: bodyLen)
                 }
-            }
-        }
-        .allowsHitTesting(false)
     }
 
     /// ガラス上の水滴をレンズ的に描く。暗い縁取り＋明るい内縁（屈折）＋左上スペキュラ＋

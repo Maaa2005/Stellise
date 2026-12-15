@@ -147,6 +147,7 @@ enum WeatherCondition {
         case "bg_sunny": return .clear
         case "bg_cloudy": return .cloudy
         case "bg_rainy": return .rain
+        case "bg_snowy": return .snow
         default: return .night
         }
     }

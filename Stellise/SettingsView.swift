@@ -215,6 +215,14 @@ struct SettingsView: View {
                         Task { await subscriptionManager.updateStatus() }
                     }
 
+                    // 背景の見た目を天気ごとに確かめる（Issue #18）。次に天気を取得すると元に戻る
+                    Picker("背景の天気", selection: $appState.backgroundImageName) {
+                        Text("晴れ").tag("bg_sunny")
+                        Text("曇り").tag("bg_cloudy")
+                        Text("雨").tag("bg_rainy")
+                        Text("雪").tag("bg_snowy")
+                    }
+
                     // 静かな区間で YAMNet を飛ばしても取りこぼさないかを、実機の夜で確かめる（Issue #17）
                     Picker("音の判定", selection: $soundGateMode) {
                         Text("全部判定（従来）").tag(SoundGateMode.off.rawValue)

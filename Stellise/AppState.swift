@@ -124,7 +124,7 @@ class AppState: ObservableObject {
     var isBrightBackground: Bool {
             // 明るい背景となるOpenWeatherMapのアイコンコードのリスト
             // ("01d": 晴れ昼, "02d": 晴れ時々曇り昼, "03d": 曇り昼, "04d": 曇り昼, "09d": 霧昼, "10d": 雨昼, "13d": 雪昼, "50d": 霧昼)
-        let brightBackgrounds = ["bg_sunny", "bg_cloudy", "bg_rainy"]
+        let brightBackgrounds = ["bg_sunny", "bg_cloudy", "bg_rainy", "bg_snowy"]
                 
                 // 現在の背景画像が、上のリストに含まれているかチェック
                 return brightBackgrounds.contains(backgroundImageName)
@@ -905,7 +905,8 @@ class AppState: ObservableObject {
                                     self.weatherIconName = "weather_cloudy" // ※曇りの画像名に合わせてください
                                 } else if iconCode.contains("13") {
                                     // 雪の画像は用意がないので、昼も SF Symbols を使う（以前は存在しない画像名で空白になっていた）
-                                    self.backgroundImageName = "bg_cloudy"
+                                    // 背景は雪（降る雪のアニメ）。以前は bg_cloudy にしていて、雪の背景が一度も出なかった
+                                    self.backgroundImageName = "bg_snowy"
                                     self.isWeatherIconSystem = true
                                     self.weatherIconName = "snowflake"
                                 } else {
