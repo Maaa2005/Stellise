@@ -475,13 +475,13 @@ class AppState: ObservableObject {
                 }
                 
                 await MainActor.run {
-                    self.dailyTasks = suggestedTasks
-                    // マスタタスク保護
-                    for i in 0..<self.dailyTasks.count {
-                        if self.userData.masterTasks.contains(self.dailyTasks[i].title) {
-                            self.dailyTasks[i].source = "routine"
-                        }
+                    // マスタタスク保護。手元の配列で書き換えてから1回だけ代入する
+                    // （dailyTasks を1件ずつ書き換えると、そのたびに didSet の保存とウィジェット更新が走っていた）
+                    var updated = suggestedTasks
+                    for i in updated.indices where self.userData.masterTasks.contains(updated[i].title) {
+                        updated[i].source = "routine"
                     }
+                    self.dailyTasks = updated
                     self.taskPlanNotice = nil
                     debugLog("✅ AIタスク提案を反映しました: \(suggestedTasks.count)件")
                 }
@@ -1036,12 +1036,34 @@ class AppState: ObservableObject {
                     .store(in: &cancellables)
     }
     
+    /// 夜の回数（体動・いびき）の保存をまとめる。以前は検出のたびに userData 全体を
+    /// JSON にして書き直していた。45秒に1回にまとめ、裏に回るときと朝の集計で必ず書き出す
+    private var nightSaveTask: Task<Void, Never>?
+
+    private func scheduleNightSave() {
+        guard nightSaveTask == nil else { return }
+        nightSaveTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(45))
+            guard let self, !Task.isCancelled else { return }
+            self.nightSaveTask = nil
+            self.save(reloadWidgets: false)
+        }
+    }
+
+    /// まだ書き出していない夜の回数があれば、今すぐ保存する
+    func flushPendingNightSave() {
+        guard let task = nightSaveTask else { return }
+        task.cancel()
+        nightSaveTask = nil
+        save(reloadWidgets: false)
+    }
+
     func handleMovement(_ intensity: Double) {
         // 夜間セッション中は体動を記録（睡眠レポート用）
         if sleepSessionStart != nil {
             nightlyMovementCount += 1
             userData.nightlyMovementCount = nightlyMovementCount
-            save(reloadWidgets: false)
+            scheduleNightSave()
         }
 
         guard isSmartAlarmWindow, !smartAlarmTriggered else { return }
@@ -1055,7 +1077,7 @@ class AppState: ObservableObject {
             if sound == "Snoring", sleepSessionStart != nil {
                 nightlySnoreCount += 1
                 userData.nightlySnoreCount = nightlySnoreCount
-                save(reloadWidgets: false)
+                scheduleNightSave()
             }
 
             guard isSmartAlarmWindow, !smartAlarmTriggered else { return }
@@ -1178,6 +1200,9 @@ class AppState: ObservableObject {
     /// アラーム停止時に呼ぶ。夜間に集計したいびき・体動からスコアを算出する。
     private func finalizeSleepReport() {
         guard let start = sleepSessionStart else { return }
+        // この後すぐ保存するので、待っている分は取り消す
+        nightSaveTask?.cancel()
+        nightSaveTask = nil
         let end = Date()
         sleepSessionStart = nil
 

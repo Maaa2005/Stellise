@@ -8,6 +8,10 @@ import AVFoundation
 import EventKit
 
 struct SettingsView: View {
+    #if DEBUG
+    /// 音の判定のモード（次に夜の記録を始めたときから効く）
+    @AppStorage("soundGateMode") private var soundGateMode: String = SoundGateMode.shadow.rawValue
+    #endif
     @EnvironmentObject var appState: AppState
     @EnvironmentObject var subscriptionManager: SubscriptionManager
 
@@ -209,6 +213,26 @@ struct SettingsView: View {
                     }
                     Button("サーバーと再同期") {
                         Task { await subscriptionManager.updateStatus() }
+                    }
+
+                    // 静かな区間で YAMNet を飛ばしても取りこぼさないかを、実機の夜で確かめる（Issue #17）
+                    Picker("音の判定", selection: $soundGateMode) {
+                        Text("全部判定（従来）").tag(SoundGateMode.off.rawValue)
+                        Text("確認用（全部判定し、取りこぼしを数える）").tag(SoundGateMode.shadow.rawValue)
+                        Text("静かな区間は飛ばす").tag(SoundGateMode.on.rawValue)
+                    }
+                    if let stats = SoundGateStats.loadLastNight() {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("昨夜の音の判定")
+                            Text("\(stats.chunks)区間・静か \(Int(stats.skippableRate * 100))%・取りこぼし \(stats.missed)")
+                                .font(.caption)
+                                .foregroundStyle(stats.missed == 0 ? Color.secondary : Color.red)
+                            if !stats.missedLabels.isEmpty {
+                                Text("取りこぼした音: \(stats.missedLabels.joined(separator: ", "))")
+                                    .font(.caption2)
+                                    .foregroundStyle(.red)
+                            }
+                        }
                     }
                     Toggle("プレミアム強制ON", isOn: $subscriptionManager.isDebugModeEnabled)
                         .tint(.red)
