@@ -39,3 +39,28 @@
 ## URL書き換えが動かない場合
 
 通常は同梱の `.htaccess` により `/api/chat` が `api/chat.php` へ接続されます。サーバーでURL書き換えが無効な場合は、コントロールパネルまたはサポートへ `mod_rewrite` の利用可否を確認してください。
+
+## アプリ用API（/api/v1）
+
+2026-12 に PythonAnywhere から移したアプリのバックエンドです（理由は `docs/decisions/README.md` の A-1）。
+アプリ 1.4 以降が `https://stellise-app.com/api/v1/...` を呼びます。
+
+### 追加で置くもの（どちらも公開フォルダの外）
+
+1. `stellise-secrets.php` に、`openweather_api_key`・`google_maps_api_key`・`firebase_project_id` を書き足す（`stellise-secrets.example.php` 参照）
+2. Firebaseコンソール > プロジェクトの設定 > サービスアカウント >「新しい秘密鍵を生成」で落としたJSONを、`stellise-service-account.json` という名前で `stellise-secrets.php` と同じ場所に置く（パーミッション `600`）
+3. `stellise-data/` は初回アクセス時に自動で作られる（利用回数のSQLiteと公開鍵キャッシュ）
+
+### 動作確認
+
+`https://stellise-app.com/api/v1/` を開き、`"ok": true` と、`checks` がすべて `true` になっていることを確認する。
+`false` の項目があれば、その設定が抜けている（キーの値そのものは表示されない）。
+
+### テスト
+
+```bash
+php tests/php/run.php
+# PHPがない場合（このMacなど）: docker run --rm -v "$PWD":/app -w /app php:8.1-cli php tests/php/run.php
+```
+
+外部APIはすべて偽物に差し替えるので、キーもネットワークも不要です。

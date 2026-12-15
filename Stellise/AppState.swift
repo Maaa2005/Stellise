@@ -70,7 +70,9 @@ class AppState: ObservableObject {
     @Published var isAlarmFinished: Bool = false // ★追加: アラーム完了フラグ
     // 設定
     @Published var sleepSoundManager = SleepSoundManager()
-    private let serverBaseURL = "https://aisleep.pythonanywhere.com"
+    // 2026-12: PythonAnywhere（毎月延長が必要で停止した）から公式サイトと同じさくらへ移した。
+    // パスと応答形式は旧サーバーと同じ（docs/decisions/README.md A-1）
+    private let serverBaseURL = "https://stellise-app.com/api/v1"
     private let appGroupID = "group.com.stellise"
     
     // MARK: - データモデル
@@ -89,6 +91,9 @@ class AppState: ObservableObject {
     // ロード・エラー状態管理
     @Published var isLoading: Bool = false
     @Published var connectionError: Bool = false
+    /// AIの提案が使えず、いつものルーティンで並べた日に出す一言。成功したら nil。
+    /// 以前は黙ってフォールバックしていたため、サーバー停止に誰も気づけなかった（docs/decisions A-4）
+    @Published var taskPlanNotice: String? = nil
     
     // MARK: - タスク実行管理
     @Published var activeTaskID: UUID? = nil
@@ -440,9 +445,15 @@ class AppState: ObservableObject {
             do {
                 let (data, response) = try await URLSession.shared.data(for: request)
                 
-                guard (response as? HTTPURLResponse)?.statusCode == 200 else {
-                    debugLog("⚠️ サーバーエラー -> フォールバック実行")
-                    generateFallbackTasks(departureTime: departureTime)
+                let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                guard status == 200 else {
+                    debugLog("⚠️ サーバーエラー(\(status)) -> フォールバック実行")
+                    generateFallbackTasks(
+                        departureTime: departureTime,
+                        notice: status == 429
+                            ? "今日のAI提案の回数を使い切ったので、いつもの順番で並べました"
+                            : Self.aiUnavailableNotice
+                    )
                     return
                 }
                 
@@ -462,6 +473,7 @@ class AppState: ObservableObject {
                             self.dailyTasks[i].source = "routine"
                         }
                     }
+                    self.taskPlanNotice = nil
                     debugLog("✅ AIタスク提案を反映しました: \(suggestedTasks.count)件")
                 }
                 
@@ -475,7 +487,10 @@ class AppState: ObservableObject {
     // MARK: - フォールバック機能 (自力生成)
     // ==========================================
     
-    private func generateFallbackTasks(departureTime: Date) {
+    static let aiUnavailableNotice = "AIに繋がらなかったので、いつもの順番で並べました"
+
+    private func generateFallbackTasks(departureTime: Date, notice: String? = AppState.aiUnavailableNotice) {
+        taskPlanNotice = notice
         debugLog("🛡 フォールバック: マスタタスクからスケジュールを自動生成します")
 
         // 初期設定直後などマスタタスクが空でも、生成ボタンが行き止まりにならないよう
@@ -804,11 +819,16 @@ class AppState: ObservableObject {
             return 1800
         }
         
-        guard let originEnc = origin.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
-              let destEnc = destination.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) else { return 1800 }
-        
-        let urlString = "\(serverBaseURL)/get_travel_time?origin=\(originEnc)&destination=\(destEnc)&mode=\(mode)"
-        guard let url = URL(string: urlString) else { return 1800 }
+        // .urlQueryAllowed は & や + をエスケープしないため、住所に含まれるとクエリが壊れる。
+        // URLComponents で組み立て、+ も明示的にエスケープする
+        guard var components = URLComponents(string: "\(serverBaseURL)/get_travel_time") else { return 1800 }
+        components.queryItems = [
+            URLQueryItem(name: "origin", value: origin),
+            URLQueryItem(name: "destination", value: destination),
+            URLQueryItem(name: "mode", value: mode),
+        ]
+        components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        guard let url = components.url else { return 1800 }
         
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
