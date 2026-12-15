@@ -37,6 +37,10 @@ class SubscriptionManager: ObservableObject {
     @Published private(set) var trialEndsAt: Date? = nil
     /// 3朝無料が終わった直後に、1度だけ Pro の案内を出す
     @Published var showTrialEndedOffer: Bool = false
+    /// サーバーの判定（"purchase" / "trial" / nil=無料）。デバッグ欄で、購入がサーバーで検証できたかを見るために使う
+    @Published private(set) var serverSource: String? = nil
+    /// サーバーと最後に同期できた時刻（nil は一度も繋がっていない）
+    @Published private(set) var lastServerSync: Date? = nil
     @Published var products: [Product] = []
     
     // デバッグ用フラグ
@@ -169,6 +173,7 @@ class SubscriptionManager: ObservableObject {
 
     private struct EntitlementResponse: Decodable {
         let premium: Bool
+        let source: String?
         let trial_active: Bool
         let trial_ends_at: String?
     }
@@ -184,6 +189,8 @@ class SubscriptionManager: ObservableObject {
             guard (response as? HTTPURLResponse)?.statusCode == 200 else { return }
             let result = try JSONDecoder().decode(EntitlementResponse.self, from: data)
             serverPremium = result.premium
+            serverSource = result.source
+            lastServerSync = Date()
             trialEndsAt = result.trial_ends_at.flatMap { ISO8601DateFormatter().date(from: $0) }
 
             // 3朝無料が終わり、まだ買っていない人に、1度だけ Pro の案内を出す

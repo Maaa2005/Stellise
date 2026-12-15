@@ -199,6 +199,16 @@ struct SettingsView: View {
                 // --- 5. デバッグメニュー ---
                 #if DEBUG
                 Section(header: Text("🛠 デバッグ (本番では非表示)")) {
+                    // 購入がサーバーで Apple の署名検証まで通ったかを確かめる（purchase なら通っている）
+                    HStack {
+                        Text("サーバーの判定")
+                        Spacer()
+                        Text(serverJudgementText)
+                            .foregroundStyle(.secondary)
+                    }
+                    Button("サーバーと再同期") {
+                        Task { await subscriptionManager.updateStatus() }
+                    }
                     Toggle("プレミアム強制ON", isOn: $subscriptionManager.isDebugModeEnabled)
                         .tint(.red)
                         .onChange(of: subscriptionManager.isDebugModeEnabled) { _, _ in
@@ -446,6 +456,17 @@ struct SettingsView: View {
                     : "\(p.displayPrice) / 月"
             }
         return parts.isEmpty ? "App Store 表示価格" : parts.joined(separator: "・")
+    }
+
+    private var serverJudgementText: String {
+        guard let synced = subscriptionManager.lastServerSync else { return "未接続" }
+        let label: String
+        switch subscriptionManager.serverSource {
+        case "purchase": label = "購入（検証OK）"
+        case "trial": label = "3朝無料"
+        default: label = "無料"
+        }
+        return "\(label)・\(synced.formatted(date: .omitted, time: .shortened))"
     }
 
     private var planStatusText: String {
