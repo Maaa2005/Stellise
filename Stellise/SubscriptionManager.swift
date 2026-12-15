@@ -104,6 +104,15 @@ class SubscriptionManager: ObservableObject {
         if isDebugModeEnabled {
             debugLog("🔧 Debug Mode: 強制的にプレミアムをONにします")
             self.isPremium = true
+            #if DEBUG
+            // サーバ側（執事モード・電車の経路）は Firestore の isPremium で判定するため、
+            // デバッグ時はこちらにも書かないとサーバ機能が無料扱いのままになる
+            if let user = Auth.auth().currentUser {
+                try? await db.collection("users").document(user.uid)
+                    .setData(["isPremium": true,
+                              "premiumCheckedAt": FieldValue.serverTimestamp()], merge: true)
+            }
+            #endif
             return
         }
         

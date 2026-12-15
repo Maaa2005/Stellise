@@ -223,13 +223,15 @@ struct DayView: View {
                         } else {
                             // コンパクトなタスク一覧。タップで完了、ドラッグで並び替え。
                             VStack(spacing: 12) {
-                                TaskListView(
-                                    onFeedbackGood: { task in appState.recordFeedback(taskTitle: task.title, isGood: true) },
-                                    onFeedbackBad: { task in appState.recordFeedback(taskTitle: task.title, isGood: false) }
-                                )
-                                .padding(.horizontal, 16)
-
-                                Spacer()
+                                // AIがタスクを足すと画面に収まらないことがあるのでスクロール可能にする
+                                ScrollView(.vertical, showsIndicators: false) {
+                                    TaskListView(
+                                        onFeedbackGood: { task in appState.recordFeedback(taskTitle: task.title, isGood: true) },
+                                        onFeedbackBad: { task in appState.recordFeedback(taskTitle: task.title, isGood: false) }
+                                    )
+                                    .padding(.horizontal, 16)
+                                    .padding(.bottom, 8)
+                                }
 
                                 Text("AIは間違えることがあります。重要な情報は確認してください。")
                                     .font(.caption2)

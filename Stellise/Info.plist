@@ -9,7 +9,6 @@
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>
-		<string>alarm</string>
 	</array>
 	<key>Localization native development region</key>
 	<string>ja</string>
