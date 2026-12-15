@@ -30,6 +30,9 @@ struct PremiumIntroView: View {
             }
             .scrollBounceBehavior(.basedOnSize)
         }
+        .onAppear {
+            EventTracker.shared.track(context == .trialEnded ? .trialEndOfferShown : .paywallViewed)
+        }
     }
 
     private var content: some View {

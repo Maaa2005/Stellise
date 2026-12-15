@@ -150,9 +150,13 @@ struct StelliseApp: App {
                     currentHour = Calendar.current.component(.hour, from: Date())
                     checkTimeAndSwitchTab()
                     handlePendingAlarmKitAlarm()
+                    EventTracker.shared.trackOncePerDay(.appOpen)
+                    // 夜の「明日の作戦」は予定が変わるので、開くたびに作り直す
+                    appState.scheduleBedtimeReminder()
                     Task {
                         await appState.fetchWeatherForCurrentLocation()
                         await subscriptionManager.updateStatus()
+                        await EventTracker.shared.flush()
                     }
                 }
             }

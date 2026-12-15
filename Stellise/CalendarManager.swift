@@ -62,4 +62,16 @@ class CalendarManager {
         debugLog("【CalendarManager】\(events.count)件のイベントを取得しました。")
         return events
     }
+
+    /// その日の、ある時刻より後に始まる最初の予定（終日の予定は除く）。夜の「明日の作戦」通知に使う
+    func firstTimedEvent(on day: Date, after time: Date) -> EKEvent? {
+        guard EKEventStore.authorizationStatus(for: .event) == .fullAccess else { return nil }
+        let calendar = Calendar.current
+        let startOfDay = calendar.startOfDay(for: day)
+        guard let endOfDay = calendar.date(byAdding: .day, value: 1, to: startOfDay) else { return nil }
+        let predicate = eventStore.predicateForEvents(withStart: startOfDay, end: endOfDay, calendars: nil)
+        return eventStore.events(matching: predicate)
+            .filter { !$0.isAllDay && $0.startDate >= time }
+            .min { $0.startDate < $1.startDate }
+    }
 }

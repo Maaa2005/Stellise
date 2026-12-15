@@ -217,7 +217,10 @@ struct DayView: View {
                             .cornerRadius(32)
                             .transition(.scale(scale: 0.9).combined(with: .opacity))
                             // 「準備完了」= ユーザー体験のピークでレビューを依頼（30日に1回まで）
-                            .onAppear { requestReviewIfAppropriate() }
+                            .onAppear {
+                                EventTracker.shared.trackOncePerDay(.departed)
+                                requestReviewIfAppropriate()
+                            }
                             Spacer()
                             
                         } else {
@@ -256,6 +259,7 @@ struct DayView: View {
             }
 
             .onAppear {
+            EventTracker.shared.trackOncePerDay(.morningViewed)
             // タスクは自動生成しない（アラーム発火 or 手動「生成」ボタンで作る）
             // レポートモーダルは「新しいレポートが出た直後の1回だけ」表示する
             // （以前は lastSleepScore > 0 の間、タブを切り替えるたびに再表示されていた）

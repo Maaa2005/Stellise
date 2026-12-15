@@ -124,6 +124,7 @@ class SubscriptionManager: ObservableObject {
                 let transaction = try checkVerified(verification)
                 await transaction.finish()
                 await updateStatus()
+                EventTracker.shared.track(.purchased)
                 
             case .userCancelled, .pending:
                 debugLog("購入がキャンセルされたか、保留中です")

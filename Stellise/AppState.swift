@@ -483,6 +483,7 @@ class AppState: ObservableObject {
                         }
                     }
                     self.taskPlanNotice = nil
+                    EventTracker.shared.track(.tasksAI)
                     debugLog("✅ AIタスク提案を反映しました: \(suggestedTasks.count)件")
                 }
                 
@@ -500,6 +501,7 @@ class AppState: ObservableObject {
 
     private func generateFallbackTasks(departureTime: Date, notice: String? = AppState.aiUnavailableNotice) {
         taskPlanNotice = notice
+        EventTracker.shared.track(.tasksFallback)
         debugLog("🛡 フォールバック: マスタタスクからスケジュールを自動生成します")
 
         // 初期設定直後などマスタタスクが空でも、生成ボタンが行き止まりにならないよう
@@ -816,6 +818,7 @@ class AppState: ObservableObject {
                         self.routeSummary = "予想時間 (MapKit)"
                         self.estimatedTravelTime = "\(seconds / 60) 分"
                     }
+                    UserDefaults.standard.set(seconds, forKey: Self.lastTravelSecondsKey)
                     return seconds
                 }
             }
@@ -854,6 +857,7 @@ class AppState: ObservableObject {
                 self.routeSummary = res.summary
                 self.estimatedTravelTime = "\(res.duration_seconds / 60) 分"
             }
+            UserDefaults.standard.set(res.duration_seconds, forKey: Self.lastTravelSecondsKey)
             return res.duration_seconds
         } catch { return 1800 }
     }
@@ -993,12 +997,15 @@ class AppState: ObservableObject {
 
     /// アカウント削除時に端末内の全ユーザーデータを消去する
     func resetAllUserData() {
+        EventTracker.shared.reset()
         cancelMorningAlarm()
         try? AlarmManager.shared.stop(id: snoozeGuardAlarmID)
         try? AlarmManager.shared.cancel(id: snoozeGuardAlarmID)
         snoozeGuardTask?.cancel()
         snoozeGuardTask = nil
-        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [bedtimeReminderID])
+        UNUserNotificationCenter.current().removePendingNotificationRequests(
+            withIdentifiers: [bedtimeReminderID] + (0..<3).map { "\(bedtimeReminderID)-\($0)" })
+        UserDefaults.standard.removeObject(forKey: Self.lastTravelSecondsKey)
         userData = UserData()
         movementThreshold = userData.movementThreshold
         dailyTasks = []
@@ -1070,6 +1077,7 @@ class AppState: ObservableObject {
         }
     
     func finishOnboarding(didLinkCalendar: Bool) async {
+        EventTracker.shared.track(.onboardingDone)
         if didLinkCalendar {
             let granted = await calendarManager.requestAccess()
             await MainActor.run { self.userData.calendarLinked = granted }
@@ -1163,6 +1171,7 @@ class AppState: ObservableObject {
     /// 就寝モニタリング開始時に呼ぶ。既にセッション中なら何もしない。
     func startNightSession() {
         guard sleepSessionStart == nil else { return }
+        EventTracker.shared.trackOncePerDay(.nightStarted)
         sleepSessionStart = Date()
         nightlySnoreCount = 0
         nightlyMovementCount = 0
@@ -1326,48 +1335,101 @@ class AppState: ObservableObject {
     }
 
     /// 就寝リマインダー通知をスケジュールする（アラーム時刻の8時間30分前・毎日repeat）
+    /// 夜の「明日の作戦」通知（アラーム時刻の8時間30分前）。
+    /// 毎日同じ文面を繰り返す通知だと読まれなくなるので、この先3晩ぶんを、それぞれ翌朝の予定から作る。
+    /// アプリを開くたびに作り直す（docs/growth 2-2 ③）。
     func scheduleBedtimeReminder() {
         let center = UNUserNotificationCenter.current()
-        center.removePendingNotificationRequests(withIdentifiers: [bedtimeReminderID])
+        let ids = [bedtimeReminderID] + (0..<3).map { "\(bedtimeReminderID)-\($0)" }
+        center.removePendingNotificationRequests(withIdentifiers: ids)
 
         guard userData.isBedtimeReminderEnabled, userData.isAlarmActive else { return }
 
-        // アラーム時刻の8時間30分前を算出（日付をまたぐ場合は1440分でラップ）
+        let calendar = Calendar.current
+        let now = Date()
         let alarmTotalMinutes = userData.alarmHour * 60 + userData.alarmMinute
         let wrappedMinutes = ((alarmTotalMinutes - (8 * 60 + 30)) % 1440 + 1440) % 1440
-        let reminderHour = wrappedMinutes / 60
-        let reminderMinute = wrappedMinutes % 60
-        let alarmHour = userData.alarmHour
-        let alarmMinute = userData.alarmMinute
+        guard var nextFire = calendar.date(bySettingHour: wrappedMinutes / 60, minute: wrappedMinutes % 60, second: 0, of: now) else { return }
+        if nextFire <= now {
+            nextFire = calendar.date(byAdding: .day, value: 1, to: nextFire) ?? nextFire
+        }
+
+        // まだ一度も移動時間を測っていなければ、目安の30分を使う
+        let savedTravelSeconds = UserDefaults.standard.integer(forKey: Self.lastTravelSecondsKey)
+        let travelMinutes = savedTravelSeconds > 0 ? max(1, savedTravelSeconds / 60) : 30
+        let prepMinutes = userData.masterTasks.isEmpty
+            ? 30
+            : userData.masterTasks.map { Self.typicalDuration(for: $0) }.reduce(0, +)
+
+        var requests: [UNNotificationRequest] = []
+        for night in 0..<3 {
+            guard let fireDate = calendar.date(byAdding: .day, value: night, to: nextFire) else { continue }
+            let alarmDate = fireDate.addingTimeInterval(8.5 * 3600)
+            let event = calendarManager.firstTimedEvent(on: alarmDate, after: alarmDate)
+            let plan = Self.bedtimePlan(
+                alarmDate: alarmDate,
+                event: event.map { (title: $0.title ?? "予定", start: $0.startDate, hasLocation: !($0.location ?? "").isEmpty) },
+                travelMinutes: travelMinutes,
+                prepMinutes: prepMinutes
+            )
+            let content = UNMutableNotificationContent()
+            content.title = plan.title
+            content.body = plan.body
+            content.sound = .default
+            let components = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: fireDate)
+            let trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
+            requests.append(UNNotificationRequest(identifier: "\(bedtimeReminderID)-\(night)", content: content, trigger: trigger))
+        }
 
         requestNotificationPermission()
-        center.requestAuthorization(options: [.alert, .sound, .badge]) { [bedtimeReminderID] granted, error in
+        center.requestAuthorization(options: [.alert, .sound, .badge]) { granted, error in
             guard granted else {
                 if let error = error {
                     debugLog("❌ 就寝リマインダー: 通知権限エラー: \(error.localizedDescription)")
                 }
                 return
             }
-
-            let content = UNMutableNotificationContent()
-            content.title = "そろそろおやすみの時間"
-            content.body = String(format: "明日は %02d:%02d 起床。今夜も良い眠りを 🌙", alarmHour, alarmMinute)
-            content.sound = .default
-
-            var dateComponents = DateComponents()
-            dateComponents.hour = reminderHour
-            dateComponents.minute = reminderMinute
-            let trigger = UNCalendarNotificationTrigger(dateMatching: dateComponents, repeats: true)
-
-            let request = UNNotificationRequest(identifier: bedtimeReminderID, content: content, trigger: trigger)
-            center.add(request) { error in
-                if let error = error {
-                    debugLog("❌ 就寝リマインダー登録失敗: \(error.localizedDescription)")
-                } else {
-                    debugLog("✅ 就寝リマインダーを \(reminderHour):\(reminderMinute) にセット完了")
+            for request in requests {
+                center.add(request) { error in
+                    if let error = error {
+                        debugLog("❌ 就寝リマインダー登録失敗: \(error.localizedDescription)")
+                    }
                 }
             }
+            debugLog("✅ 明日の作戦: \(requests.count)晩ぶんをセット")
         }
+    }
+
+    static let lastTravelSecondsKey = "lastTravelSeconds"
+
+    /// 夜の通知の文面。予定があれば出発時刻と準備時間、アラームが遅すぎれば前の晩のうちに知らせる
+    static func bedtimePlan(alarmDate: Date,
+                            event: (title: String, start: Date, hasLocation: Bool)?,
+                            travelMinutes: Int,
+                            prepMinutes: Int) -> (title: String, body: String) {
+        let hhmm = AppState.hhmmFormatter
+        let wake = hhmm.string(from: alarmDate)
+        let sleepNote = "今から眠れば8時間半眠れます 🌙"
+        guard let event else {
+            return ("そろそろおやすみの時間", "明日は \(wake) 起床。\(sleepNote)")
+        }
+        let shortTitle = event.title.count > 12 ? String(event.title.prefix(12)) + "…" : event.title
+        let departure = event.start.addingTimeInterval(event.hasLocation ? -Double(travelMinutes * 60) : 0)
+        let readyMinutes = Int(departure.timeIntervalSince(alarmDate) / 60)
+        let head = "明日 \(hhmm.string(from: event.start))「\(shortTitle)」"
+        if readyMinutes < prepMinutes {
+            let have = max(0, readyMinutes)
+            return ("明日の作戦：準備の時間が足りないかも",
+                    "\(head)。\(wake)起床だと、出発（\(hhmm.string(from: departure))ごろ）までの準備が\(have)分しかありません。アラームを早めませんか？")
+        }
+        let hours = readyMinutes / 60, minutes = readyMinutes % 60
+        let readyText = hours == 0 ? "\(minutes)分" : (minutes == 0 ? "\(hours)時間" : "\(hours)時間\(minutes)分")
+        if event.hasLocation {
+            return ("明日の作戦",
+                    "\(head)→ \(hhmm.string(from: departure))ごろ出発。\(wake)に起きれば準備に\(readyText)。\(sleepNote)")
+        }
+        return ("明日の作戦",
+                "\(head)。\(wake)に起きれば、始まるまで\(readyText)。\(sleepNote)")
     }
 
     /// スケジュール済みの朝アラームをキャンセルする（同期）
