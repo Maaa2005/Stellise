@@ -53,8 +53,23 @@
 
 ### 動作確認
 
-`https://stellise-app.com/api/v1/` を開き、`"ok": true` と、`checks` がすべて `true` になっていることを確認する。
-`false` の項目があれば、その設定が抜けている（キーの値そのものは表示されない）。
+`https://stellise-app.com/api/v1/` を開き、`{"ok":true}` と出ることを確認する。
+`false` なら、どの設定が抜けているかを合言葉付きで見る（`stellise-secrets.php` の `admin_token`。誰でも見られる形では詳細を返さない）:
+
+```bash
+curl -s -H "X-Admin-Token: $(cat ~/.config/stellise/admin_token)" https://stellise-app.com/api/v1/
+```
+
+`checks` に `false` の項目があれば、その設定が抜けている（キーの値そのものは表示されない）。
+
+### サンドボックス購入（`allow_sandbox`）は本番でも `true` のままにする
+
+審査通過後に切り替えたくなるが、**切らない**。理由:
+- App Review は、公開中のアプリの**アップデートのたびに**サンドボックス環境で購入を試す。`false` にすると次の審査で「購入しても Pro にならない」として差し戻される（Apple も「本番で検証し、だめならサンドボックス」を推奨している）
+- サンドボックスの購入を作れるのは、App Store Connect のチームが作ったテスト用アカウント・TestFlight のテスター・審査担当だけ。一般の人が作れる抜け道ではない
+- 署名の検証（A-6）で、別アプリ（bundle_id 違い）のものは本番・サンドボックスとも拒否している
+
+切り替えるのは、サンドボックスの購入が不正に使われている形跡（ログ）が出たときだけにする。
 
 ### テスト
 
