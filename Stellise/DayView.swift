@@ -223,19 +223,30 @@ struct DayView: View {
                         } else {
                             // コンパクトなタスク一覧。タップで完了、ドラッグで並び替え。
                             VStack(spacing: 12) {
-                                TaskListView(
-                                    onFeedbackGood: { task in appState.recordFeedback(taskTitle: task.title, isGood: true) },
-                                    onFeedbackBad: { task in appState.recordFeedback(taskTitle: task.title, isGood: false) }
-                                )
-                                .padding(.horizontal, 16)
+                                // AIがタスクを足すと画面に収まらないことがあるのでスクロール可能にする
+                                ScrollView(.vertical, showsIndicators: false) {
+                                    TaskListView(
+                                        onFeedbackGood: { task in appState.recordFeedback(taskTitle: task.title, isGood: true) },
+                                        onFeedbackBad: { task in appState.recordFeedback(taskTitle: task.title, isGood: false) }
+                                    )
+                                    .padding(.horizontal, 16)
+                                    .padding(.bottom, 8)
+                                }
 
-                                Spacer()
-
-                                Text("AIは間違えることがあります。重要な情報は確認してください。")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                                    .frame(maxWidth: .infinity, alignment: .center)
-                                    .padding(.bottom, 12)
+                                if let notice = appState.taskPlanNotice {
+                                    // AIが使えなかった日は、そうと分かるように伝える（責める色にはしない）
+                                    Label(notice, systemImage: "wifi.exclamationmark")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .frame(maxWidth: .infinity, alignment: .center)
+                                        .padding(.bottom, 12)
+                                } else {
+                                    Text("AIは間違えることがあります。重要な情報は確認してください。")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                        .frame(maxWidth: .infinity, alignment: .center)
+                                        .padding(.bottom, 12)
+                                }
                             }
                             .padding(.top, 8)
                         }

@@ -10,6 +10,12 @@ DirectoryIndex index.html
   RewriteRule ^support-manual\.md$ - [F,L]
   RewriteRule ^api/chat/?$ api/chat.php [L]
   RewriteRule ^api/health/?$ api/health.php [L]
+
+  # アプリ用API v1（lib/ は直接開けないようにする）
+  RewriteRule ^api/v1/lib/ - [F,L]
+  RewriteCond %{HTTP:Authorization} .
+  RewriteRule ^ - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
+  RewriteRule ^api/v1(/[a-z_]*)?/?$ api/v1/index.php [QSA,L]
 </IfModule>
 
 <IfModule mod_headers.c>

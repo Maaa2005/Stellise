@@ -9,7 +9,7 @@ class AppDelegate: NSObject, UIApplicationDelegate {
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey : Any]? = nil) -> Bool {
         FirebaseApp.configure()
 
-        // 匿名サインイン: サーバAPIのBearer認証・Firestoreのプレミアム状態フォールバック・
+        // 匿名サインイン: サーバAPIのBearer認証（Pro判定・3朝無料もUIDごと）と
         // アカウント削除を機能させるために必須（サインインUIは持たない）
         if Auth.auth().currentUser == nil {
             Auth.auth().signInAnonymously { result, error in
@@ -108,6 +108,15 @@ struct StelliseApp: App {
             .statusBarHidden(true)
             .environmentObject(appState)
             .environmentObject(subscriptionManager)
+            // 3朝無料が終わった後、最初に開いたときに1度だけ Pro を案内する（アラーム中・初期設定中は出さない）
+            .sheet(isPresented: Binding(
+                get: { subscriptionManager.showTrialEndedOffer && !appState.needsOnboarding && !appState.isAlarmRinging },
+                set: { if !$0 { subscriptionManager.showTrialEndedOffer = false } }
+            )) {
+                PremiumIntroView(context: .trialEnded)
+                    .environmentObject(subscriptionManager)
+                    .environmentObject(appState)
+            }
             
             // --- ライフサイクル管理 ---
             .onChange(of: appState.selectedTab) { oldTab, newTab in

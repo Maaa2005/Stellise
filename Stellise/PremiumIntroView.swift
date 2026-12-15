@@ -9,14 +9,30 @@ import SwiftUI
 import StoreKit
 
 struct PremiumIntroView: View {
+    /// どこから開かれたか。オンボーディングでは「3朝無料で始める」、体験終了後は「無料プランで続ける」になる
+    enum Context { case onboarding, trialEnded, upgrade }
+    var context: Context = .upgrade
+
     @EnvironmentObject var appState: AppState
     @EnvironmentObject var subscriptionManager: SubscriptionManager
+    @Environment(\.dismiss) private var dismiss
     
     // EULAとプライバシーポリシーのURL
     let eulaURL = URL(string: "https://www.apple.com/legal/internet-services/itunes/dev/stdeula/")!
-    let privacyURL = URL(string: "https://dusty-jobaria-c70.notion.site/Stellise-3297d70e2c8c80e59cb0c9bd2fb0c008")!
+    let privacyURL = URL(string: "https://stellise-app.com/privacy.html")!
     
     var body: some View {
+        // 文言を省略しない代わりに、小さい画面では縦にスクロールできるようにする（大きい画面では今まで通り中央に配置）
+        GeometryReader { proxy in
+            ScrollView(.vertical, showsIndicators: false) {
+                content
+                    .frame(minHeight: proxy.size.height)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+        }
+    }
+
+    private var content: some View {
         VStack(spacing: 20) {
             Spacer()
             
@@ -26,6 +42,16 @@ struct PremiumIntroView: View {
             
             Text("Stellise Pro")
                 .font(.largeTitle).bold()
+
+            if let headline {
+                Text(headline)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    // 縦に詰まると1行に省略されてしまうので、必ず全文を表示する
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal)
+            }
             
             VStack(alignment: .leading, spacing: 15) {
                 FeatureRow(icon: "sparkles", text: "AIによる執事モードのタスク提案")
@@ -45,9 +71,9 @@ struct PremiumIntroView: View {
                                 // 1. 購入処理を実行
                                 await subscriptionManager.purchase(product)
 
-                                // 2. もし購入が成功してプレミアム状態になっていれば、自動で次の画面へ進む
-                                if subscriptionManager.isPremium {
-                                    await appState.finishOnboarding(didLinkCalendar: appState.userData.calendarLinked)
+                                // 2. 実際に購入できていれば次へ（3朝無料の体験中も isPremium は true なので isPurchased で見る）
+                                if subscriptionManager.isPurchased {
+                                    await leave()
                                 }
                             }
                         }) {
@@ -74,16 +100,18 @@ struct PremiumIntroView: View {
                     .font(.caption2)
                     .foregroundColor(.secondary)
                     .multilineTextAlignment(.center)
+                    // 価格・期間・自動更新の説明は全文が見えないと審査で差し戻される（ガイドライン 3.1.2）
+                    .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal)
             }
 
-            // 無料で始めるボタン
+            // 無料で始める／閉じるボタン
             Button(action: {
-                Task { await appState.finishOnboarding(didLinkCalendar: appState.userData.calendarLinked) }
+                Task { await leave() }
             }) {
-                Text("まずは無料で始める")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
+                Text(skipLabel)
+                    .font(context == .onboarding ? .callout.bold() : .callout)
+                    .foregroundStyle(context == .onboarding ? Color.appAccent : .secondary)
             }
 
             // 機種変更ユーザー向けの復元導線（審査ガイドライン3.1.1でも必須）
@@ -114,6 +142,35 @@ struct PremiumIntroView: View {
         .padding()
         // ※権限リクエストはここでは出さない。ペイウォールの上に権限ダイアログが被さると
         //   購入率・許可率の両方が下がるため、位置情報はオンボーディング完了時に要求する。
+    }
+
+    // MARK: - 開かれた場所ごとの文言
+
+    private var headline: String? {
+        switch context {
+        case .onboarding:
+            return "最初の3朝は、Proのすべての機能を無料でお試しいただけます。\n支払い情報の入力は不要で、自動で課金されることはありません。"
+        case .trialEnded:
+            return "3朝の無料体験が終わりました。\n天気や睡眠に合わせた朝の段取りを、明日からも続けませんか？"
+        case .upgrade:
+            return nil
+        }
+    }
+
+    private var skipLabel: String {
+        switch context {
+        case .onboarding: return "まずは3朝、無料で試す"
+        case .trialEnded: return "無料プランで続ける"
+        case .upgrade: return "閉じる"
+        }
+    }
+
+    private func leave() async {
+        if context == .onboarding {
+            await appState.finishOnboarding(didLinkCalendar: appState.userData.calendarLinked)
+        } else {
+            dismiss()
+        }
     }
 
     // MARK: - プラン表示・法定表記（月額/年額・Introductory Offer 対応）
