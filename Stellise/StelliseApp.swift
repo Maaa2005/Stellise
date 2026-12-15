@@ -70,7 +70,8 @@ struct StelliseApp: App {
 
                             // 時間駆動ホーム。背景は1枚を共有（朝⇄夜で再生成されず連続）。
                             ZStack {
-                                Background3DView(condition: homeCondition, nightBoost: isTrueNightWeather)
+                                Background3DView(condition: homeCondition, nightBoost: isTrueNightWeather,
+                                                 isPaused: isBackgroundPaused)
                                     .ignoresSafeArea()
                                 Group {
                                     if appState.selectedTab == 1 {
@@ -165,6 +166,12 @@ struct StelliseApp: App {
         }
     }
     
+    /// 背景の描画を止めるとき: 夜にうつ伏せ（黒い板で覆っている）・アプリが前面にない・睡眠データのページを見ている。
+    /// 見えていない背景を描き続けて、夜通し GPU を使っていた（Issue #18）
+    private var isBackgroundPaused: Bool {
+        (appState.selectedTab == 1 && appState.isFaceDown) || scenePhase != .active || homePage != 1
+    }
+
     /// 共有背景のコンディション。時刻＋天気から導出し、朝晩の切替に薄明(dawn/dusk)を挟む。
     private var homeCondition: WeatherCondition {
         let hour = currentHour
