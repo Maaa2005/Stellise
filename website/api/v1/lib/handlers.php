@@ -19,6 +19,8 @@ function handle_api(ApiRequest $request): ApiResponse
         'suggest_tasks' => ['POST', 'api_suggest_tasks', true],
         'delete_account' => ['DELETE', 'api_delete_account', true],
         'sync_entitlement' => ['POST', 'api_sync_entitlement', true],
+        'event' => ['POST', 'api_event', true],
+        'stats' => ['GET', 'api_stats', false],
     ];
     if (!isset($routes[$route])) {
         return ApiResponse::error(404, 'Not Found');
@@ -443,5 +445,6 @@ function api_delete_account(ApiRequest $request, string $uid): ApiResponse
     }
     quota_forget($uid);
     premium_forget($uid);
+    events_forget($uid);
     return ApiResponse::json(200, ['status' => 'deleted']);
 }

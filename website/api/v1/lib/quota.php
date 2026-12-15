@@ -14,6 +14,7 @@ const DAILY_LIMITS = [
     'suggest_premium' => 30,  // 有料：再生成を多用しても十分
     'travel_premium' => 120,  // 有料：朝の交通監視（15分間隔×数時間でも余裕）
     'weather' => 200,         // 天気：フォアグラウンド復帰ごとに1回
+    'events' => 100,          // 匿名イベントの送信（まとめて送るので通常は数回/日）
 ];
 
 function quota_db(): ?PDO
@@ -47,6 +48,7 @@ function quota_migrate(PDO $pdo): void
         PRIMARY KEY (uid, day, kind)
     )');
     premium_migrate($pdo);
+    events_migrate($pdo);
 }
 
 /** 上限内なら1増やして true。DBが使えないときは課金APIを守るため false（拒否）。 */
