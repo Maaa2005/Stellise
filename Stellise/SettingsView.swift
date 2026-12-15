@@ -209,6 +209,9 @@ struct SettingsView: View {
                     Button("サーバーと再同期") {
                         Task { await subscriptionManager.updateStatus() }
                     }
+                    // 7日待たずにお祝いまで確かめる。6つにしてから朝のタスクを全部終えると7つ目がつく
+                    Button("7日チャレンジ：印を6つにする") { MorningChallenge.shared.debugSetMarks(6) }
+                    Button("7日チャレンジ：リセット") { MorningChallenge.shared.restart() }
                     Toggle("プレミアム強制ON", isOn: $subscriptionManager.isDebugModeEnabled)
                         .tint(.red)
                         .onChange(of: subscriptionManager.isDebugModeEnabled) { _, _ in

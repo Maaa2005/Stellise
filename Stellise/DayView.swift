@@ -6,6 +6,7 @@ struct DayView: View {
 
     @EnvironmentObject var appState: AppState
     @State private var isShowingReportModal: Bool = false
+    @ObservedObject private var challenge = MorningChallenge.shared
     @EnvironmentObject var subscriptionManager: SubscriptionManager
     @Environment(\.requestReview) private var requestReview
     
@@ -216,11 +217,22 @@ struct DayView: View {
                             .background(.ultraThinMaterial)
                             .cornerRadius(32)
                             .transition(.scale(scale: 0.9).combined(with: .opacity))
-                            // 「準備完了」= ユーザー体験のピークでレビューを依頼（30日に1回まで）
                             .onAppear {
                                 EventTracker.shared.trackOncePerDay(.departed)
-                                requestReviewIfAppropriate()
+                                // 7日チャレンジの印は「今日作ったタスク」を全部終えた朝だけ。
+                                // 前の日のタスクが終わったまま残っていても、今日の印にはしない
+                                let tasksAreToday = appState.lastAIGenerationDate.map { Calendar.current.isDateInToday($0) } ?? false
+                                let justCompleted = tasksAreToday && challenge.markToday()
+                                // 「準備完了」= ユーザー体験のピークでレビューを依頼（30日に1回まで）。
+                                // 完走のお祝いと重なる日は出さない
+                                if !justCompleted {
+                                    requestReviewIfAppropriate()
+                                }
                             }
+
+                            ChallengeProgressCard(challenge: challenge)
+                                .padding(.top, 16)
+                                .transition(.opacity)
                             Spacer()
                             
                         } else {
@@ -277,6 +289,15 @@ struct DayView: View {
         .onChange(of: appState.dailyTasks) { _, _ in
             appState.cancelSnoozeGuardIfNeeded()
         }
+        // 7日チャレンジの完走のお祝い（1回だけ）
+        .overlay {
+            if challenge.shouldCelebrate {
+                ChallengeCelebrationView { withAnimation { challenge.celebrationShown() } }
+                    .transition(.opacity)
+                    .zIndex(10)
+            }
+        }
+        .animation(.easeInOut(duration: 0.3), value: challenge.shouldCelebrate)
         .sheet(isPresented: $isShowingReportModal) {
             SleepReportModalView().presentationDetents([.medium, .large])
         }

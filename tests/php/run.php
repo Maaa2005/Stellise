@@ -499,6 +499,11 @@ $tests['イベント：知っている種類だけ数え、同じ日の同じ種
     $rows = $GLOBALS['stellise_quota_pdo']->query("SELECT name, count FROM events ORDER BY name")->fetchAll(PDO::FETCH_KEY_PAIR);
     assert($rows === ['app_open' => 2, 'night_started' => 1]);
 };
+$tests['イベント：7日チャレンジの印と完走も数える'] = function () {
+    setup();
+    $r = send_events([['name' => 'challenge_marked'], ['name' => 'challenge_completed']]);
+    assert($r->status === 200 && $r->body['accepted'] === 2, json_encode($r->body));
+};
 $tests['イベント：不正な形式は400、多すぎる件数も400'] = function () {
     setup();
     $token = make_token();

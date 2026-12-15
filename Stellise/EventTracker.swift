@@ -21,6 +21,8 @@ final class EventTracker {
         case paywallViewed = "paywall_viewed"           // Pro の案内を見た
         case purchased = "purchased"                    // Pro を購入した
         case trialEndOfferShown = "trial_end_offer_shown" // 3朝無料の終了後の案内を見た
+        case challengeMarked = "challenge_marked"       // 7日チャレンジの印がついた
+        case challengeCompleted = "challenge_completed" // 7日チャレンジを完走した
     }
 
     private struct Pending: Codable {

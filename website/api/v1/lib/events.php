@@ -19,6 +19,8 @@ const EVENT_NAMES = [
     'paywall_viewed',         // Pro の案内を見た
     'purchased',              // Pro を購入した
     'trial_end_offer_shown',  // 3朝無料の終了後の案内を見た
+    'challenge_marked',       // 7日チャレンジの印がついた
+    'challenge_completed',    // 7日チャレンジを完走した
 ];
 const EVENTS_PER_REQUEST = 50;
 

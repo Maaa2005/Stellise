@@ -1013,6 +1013,7 @@ class AppState: ObservableObject {
         lastSleepSummary = nil
         lastSleepAdvice = nil
         lastAIGenerationDate = nil
+        MorningChallenge.shared.reset()
         needsOnboarding = true
         if let url = AppState.getSaveURL(appGroupID: appGroupID) {
             try? FileManager.default.removeItem(at: url)
