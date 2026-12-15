@@ -23,4 +23,9 @@ DirectoryIndex index.html
   Header always set Referrer-Policy "strict-origin-when-cross-origin"
   Header always set X-Frame-Options "DENY"
   Header always set Permissions-Policy "camera=(), microphone=(), geolocation=()"
+  # HTTPS だけで来てもらう（1年）。サブドメインは使っていないので includeSubDomains は付けない
+  Header always set Strict-Transport-Security "max-age=31536000"
+  # 読み込むのは自分のサイトのものだけ。外部のフォント・解析タグ・インラインのスクリプトは使っていない
+  # （JSON-LD の <script type="application/ld+json"> は実行されないので script-src の対象外）
+  Header always set Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; upgrade-insecure-requests"
 </IfModule>
