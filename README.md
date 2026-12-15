@@ -83,7 +83,7 @@ App Storeへの公開後、ユーザーの利用状況と審査フィードバ�
 | OS連携 | UserNotifications、App Intents |
 | 課金 | StoreKit |
 | 認証・データ | Firebase Authentication、Cloud Firestore |
-| API | Python、天気API、交通・経路API、Google Gemini API |
+| API | PHP（さくらのレンタルサーバー）、天気API、交通・経路API、Google Gemini API |
 | Web | HTML、CSS、JavaScript、PHP |
 
 ## 開発体制と担当
@@ -124,7 +124,19 @@ open Stellise.xcworkspace
 
 Firebaseの`GoogleService-Info.plist`と各種API設定はリポジトリに含めていません。ローカル設定を追加してからビルドしてください。
 
-### APIテスト
+### 公式サイト（ローカル）
+
+Node.js と PHP 8.1 以降が必要です。`http://127.0.0.1:4173` で開けます。
+
+```bash
+npm run dev
+```
+
+さくらへ置くファイル一式は `npm run package:rental` で `rental-release/` に作られます（手順は `rental-server/README.md`）。
+
+### 旧API（backend.py）
+
+`backend.py` は、アプリ 1.3 以前が呼んでいる PythonAnywhere のサーバーです。1.4 以降は `website/api/v1/`（PHP）を使います。1.3 以前の利用がなくなったら削除します。
 
 ```bash
 python3 -m pip install -r requirements.txt

@@ -5,10 +5,7 @@
   "version": "1.0.0",
   "scripts": {
     "build": "node website/build.mjs",
-    "build:rental": "node website/build.mjs --target=rental",
-    "package:rental": "npm run build:rental && node website/package-rental.mjs",
-    "dev": "node website/build.mjs && node website/serve.mjs",
-    "prestart": "node website/build.mjs",
-    "start": "node website/serve.mjs"
+    "package:rental": "npm run build && node website/package-rental.mjs",
+    "dev": "npm run build && php -S 127.0.0.1:4173 -t dist rental-server/dev-router.php"
   }
 }
