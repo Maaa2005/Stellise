@@ -117,6 +117,12 @@ struct StelliseApp: App {
                     .environmentObject(subscriptionManager)
                     .environmentObject(appState)
             }
+            // 初期設定の直後に、明日の朝の段取りを1回見せる
+            .sheet(isPresented: $appState.showFirstPlanPreview) {
+                FirstPlanPreviewView()
+                    .environmentObject(subscriptionManager)
+                    .environmentObject(appState)
+            }
             
             // --- ライフサイクル管理 ---
             .onChange(of: appState.selectedTab) { oldTab, newTab in

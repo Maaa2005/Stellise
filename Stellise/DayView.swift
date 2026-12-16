@@ -7,6 +7,8 @@ struct DayView: View {
     @EnvironmentObject var appState: AppState
     @State private var isShowingReportModal: Bool = false
     @ObservedObject private var challenge = MorningChallenge.shared
+    /// 朝の画面の使い方の案内を閉じたか（最初の数回だけ出す）
+    @AppStorage("didDismissMorningHint") private var didDismissMorningHint = false
     @EnvironmentObject var subscriptionManager: SubscriptionManager
     @Environment(\.requestReview) private var requestReview
     
@@ -238,6 +240,29 @@ struct DayView: View {
                         } else {
                             // コンパクトなタスク一覧。タップで完了、ドラッグで並び替え。
                             VStack(spacing: 12) {
+                                // 最初だけ、何をすればいいかを1行で伝える（「使い方がよくわからない」への対応）
+                                if !didDismissMorningHint {
+                                    HStack(spacing: 10) {
+                                        Image(systemName: "hand.tap")
+                                        Text("一番上が、今やること。終わったらタップ")
+                                            .font(.footnote.weight(.semibold))
+                                        Spacer(minLength: 0)
+                                        Button {
+                                            withAnimation { didDismissMorningHint = true }
+                                        } label: {
+                                            Image(systemName: "xmark")
+                                                .font(.caption.weight(.bold))
+                                                .padding(6)
+                                        }
+                                        .accessibilityLabel("案内を閉じる")
+                                    }
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 10)
+                                    .background(Color.appAccent.opacity(0.85), in: RoundedRectangle(cornerRadius: 14))
+                                    .padding(.horizontal, 16)
+                                    .transition(.opacity)
+                                }
                                 // AIがタスクを足すと画面に収まらないことがあるのでスクロール可能にする
                                 ScrollView(.vertical, showsIndicators: false) {
                                     TaskListView(

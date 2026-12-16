@@ -82,6 +82,8 @@ class AppState: ObservableObject {
     
     // MARK: - UI状態管理
     @Published var needsOnboarding: Bool = true
+    /// 初期設定の直後に「明日の朝の段取り」を1回見せる（FirstPlanPreviewView）
+    @Published var showFirstPlanPreview: Bool = false
     @Published var selectedTab: Int = 1
     @Published var needsScheduleRecalculation: Bool = false
     @Published var lastAIGenerationDate: Date? = nil
@@ -1014,6 +1016,7 @@ class AppState: ObservableObject {
         lastSleepAdvice = nil
         lastAIGenerationDate = nil
         MorningChallenge.shared.reset()
+        UserDefaults.standard.removeObject(forKey: "didDismissMorningHint")
         needsOnboarding = true
         if let url = AppState.getSaveURL(appGroupID: appGroupID) {
             try? FileManager.default.removeItem(at: url)
@@ -1095,6 +1098,8 @@ class AppState: ObservableObject {
         // 位置情報はホーム表示「後」に要求する（天気・出発時刻に使う文脈が伝わる位置。
         // ペイウォールや遷移アニメーションに権限ダイアログを重ねない）
         _ = try? await locationManager.requestLocation()
+        // 位置が分かってから、明日の朝の段取りを1回作って見せる（入れた日に AI の段取りを体験できるように）
+        await MainActor.run { self.showFirstPlanPreview = true }
     }
     
     func startNextIncompleteTask(fromIndex index: Int) {
