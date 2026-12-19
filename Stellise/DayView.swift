@@ -21,7 +21,7 @@ struct DayView: View {
     }()
 
     private var dateString: String {
-        Self.dateFormatter.string(from: Date())
+        Self.dateFormatter.string(from: AppClock.now())
     }
 
     /// 昨夜の睡眠スコアに応じた朝の一言。低スコアでも警告・ダメ出しはしない。
@@ -35,6 +35,9 @@ struct DayView: View {
 
     /// 全タスク完了の瞬間にApp Storeレビューを依頼する（30日に1回まで）
     private func requestReviewIfAppropriate() {
+        #if DEBUG
+        if DemoScene.current != nil { return }  // スクリーンショット用の場面では出さない
+        #endif
         let thirtyDays: TimeInterval = 30 * 24 * 3600
         if let last = appState.userData.lastReviewRequestDate,
            Date().timeIntervalSince(last) < thirtyDays {
@@ -135,7 +138,7 @@ struct DayView: View {
                             // 時間
                             // 表示は「時:分」なので、分が変わるときだけ描き直す（以前は毎秒）
                             TimelineView(.everyMinute) { context in
-                                Text(context.date, style: .time)
+                                Text(AppClock.now(), style: .time)
                                     // P0: デザイントークンの大時計フォント（rounded + monospacedDigit）
                                     .font(Theme.Typography.clock(96))
                                     // 背景が明るい時は濃紺、暗い時は白

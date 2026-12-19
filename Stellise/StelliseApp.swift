@@ -32,10 +32,15 @@ struct StelliseApp: App {
     @StateObject private var subscriptionManager = SubscriptionManager()
     
     @State private var isLoading: Bool = true
-    @State private var homePage: Int = 1   // 0=睡眠データ（右スワイプで表示）, 1=ホーム
+    @State private var homePage: Int = {   // 0=睡眠データ（右スワイプで表示）, 1=ホーム
+        #if DEBUG
+        if DemoScene.current == .sleep { return 0 }
+        #endif
+        return 1
+    }()
     // 背景コンディション用の現在時。アプリを開きっぱなしでも時間帯の境界(夕暮れ・夜など)で
     // 背景が切り替わるよう、毎分チェックして「時」が変わった時だけ更新する。
-    @State private var currentHour: Int = Calendar.current.component(.hour, from: Date())
+    @State private var currentHour: Int = Calendar.current.component(.hour, from: AppClock.now())
     private let hourTick = Timer.publish(every: 60, on: .main, in: .common).autoconnect()
     @Environment(\.scenePhase) private var scenePhase
     
@@ -142,8 +147,8 @@ struct StelliseApp: App {
                     }
                 }
             }
-            .onReceive(hourTick) { date in
-                let hour = Calendar.current.component(.hour, from: date)
+            .onReceive(hourTick) { _ in
+                let hour = Calendar.current.component(.hour, from: AppClock.now())
                 guard hour != currentHour else { return }
                 currentHour = hour   // 背景コンディション(homeCondition)を再評価させる
                 checkTimeAndSwitchTab()
@@ -157,7 +162,7 @@ struct StelliseApp: App {
                     // 読み直しで、まだ書き出していない回数が古い値に戻らないように先に保存する
                     appState.flushPendingNightSave()
                     appState.reloadSharedUserData()
-                    currentHour = Calendar.current.component(.hour, from: Date())
+                    currentHour = Calendar.current.component(.hour, from: AppClock.now())
                     checkTimeAndSwitchTab()
                     handlePendingAlarmKitAlarm()
                     Task {
@@ -225,7 +230,7 @@ struct StelliseApp: App {
         // アラーム中やオンボーディング中は勝手に切り替えない
         if appState.isAlarmRinging || appState.needsOnboarding { return }
 
-        let hour = Calendar.current.component(.hour, from: Date())
+        let hour = Calendar.current.component(.hour, from: AppClock.now())
 
         // 朝 4:00 〜 夕方 18:00 は「朝画面」
         if hour >= 4 && hour < 18 {

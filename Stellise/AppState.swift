@@ -195,6 +195,9 @@ class AppState: ObservableObject {
             self.lastSleepAdvice = latestReport.advice
         }
         setupSensorLink()
+        #if DEBUG
+        if let scene = DemoScene.current { applyDemo(scene) }
+        #endif
         // AudioSession はここでは触らない（起動しただけで他アプリの音楽を止めないため）。
         // アラーム鳴動時 (startAlarmEffects) と録音解析開始時 (SoundAnalyzer) に設定する。
     }
@@ -247,6 +250,9 @@ class AppState: ObservableObject {
     // ==========================================
         
         func refreshSmartSchedule(isPremium: Bool, forceRegenerate: Bool = false) async {
+        #if DEBUG
+        if DemoScene.current != nil { return }  // スクリーンショット用の場面では通信しない
+        #endif
             
             await MainActor.run {
                 self.isLoading = true
@@ -638,6 +644,9 @@ class AppState: ObservableObject {
     // ==========================================
     
     func startMorningTrafficMonitoring(isPremium: Bool) {
+        #if DEBUG
+        if DemoScene.current != nil { return }  // スクリーンショット用の場面では通信しない
+        #endif
         stopMorningTrafficMonitoring()
         guard isPremium else { return }
         
@@ -859,6 +868,9 @@ class AppState: ObservableObject {
     }
     
     func fetchWeatherForCurrentLocation() async {
+        #if DEBUG
+        if DemoScene.current != nil { return }  // スクリーンショット用の場面では通信しない
+        #endif
         guard let loc = locationManager.lastKnownLocation else { return }
         let urlString = "\(serverBaseURL)/get_weather?lat=\(loc.latitude)&lon=\(loc.longitude)"
         guard let url = URL(string: urlString) else { return }
@@ -943,12 +955,18 @@ class AppState: ObservableObject {
 
     /// dailyTasks の変更を userData に写して保存する（didSet から呼ばれる）。
     private func persistDailyTasks() {
+        #if DEBUG
+        if DemoScene.current != nil { return }  // スクリーンショット用の場面では保存しない
+        #endif
         userData.dailyTasks = dailyTasks
         userData.lastScheduleDate = AppState.dayKey(Date())
         save()
     }
 
     func save(reloadWidgets: Bool = true) {
+        #if DEBUG
+        if DemoScene.current != nil { return }  // スクリーンショット用の場面では保存しない
+        #endif
         guard let url = AppState.getSaveURL(appGroupID: appGroupID) else { return }
         do {
             let encoded = try JSONEncoder().encode(userData)
@@ -968,6 +986,9 @@ class AppState: ObservableObject {
 
     /// Siri/App IntentがApp Groupのタスクを更新した後、フォアグラウンド復帰時に取り込む。
     func reloadSharedUserData() {
+        #if DEBUG
+        if DemoScene.current != nil { return }  // スクリーンショット用の場面では通信しない
+        #endif
         guard let loaded = AppState.loadUserData(appGroupID: appGroupID) else { return }
         userData = loaded
         movementThreshold = loaded.movementThreshold
@@ -1305,6 +1326,9 @@ class AppState: ObservableObject {
 
     /// AlarmKit の使用許可をユーザーに求める
     func requestNotificationPermission() {
+        #if DEBUG
+        if DemoScene.current != nil { return }  // スクリーンショット用の場面では許可を求めない
+        #endif
         Task {
             do {
                 _ = try await AlarmManager.shared.requestAuthorization()
@@ -1317,6 +1341,9 @@ class AppState: ObservableObject {
 
     /// AlarmKit で朝のアラームをスケジュールする
     func scheduleMorningAlarm() {
+        #if DEBUG
+        if DemoScene.current != nil { return }  // スクリーンショット用の場面では許可を求めない
+        #endif
         cancelMorningAlarm()
         // アラーム変更のたびに就寝リマインダーも追従させる（アラームOFF時は内部で解除される）
         scheduleBedtimeReminder()
@@ -1355,6 +1382,9 @@ class AppState: ObservableObject {
 
     /// 就寝リマインダー通知をスケジュールする（アラーム時刻の8時間30分前・毎日repeat）
     func scheduleBedtimeReminder() {
+        #if DEBUG
+        if DemoScene.current != nil { return }  // スクリーンショット用の場面では許可を求めない
+        #endif
         let center = UNUserNotificationCenter.current()
         center.removePendingNotificationRequests(withIdentifiers: [bedtimeReminderID])
 
@@ -1409,3 +1439,71 @@ class AppState: ObservableObject {
         }
     }
 }
+
+
+#if DEBUG
+// MARK: - スクリーンショット用の場面（デバッグ版のみ。起動引数 -demo <場面>）
+extension AppState {
+    /// 実際の画面に、ありそうな朝・夜のサンプルを入れる。保存はしない前提（シミュレータ専用）
+    func applyDemo(_ scene: DemoScene) {
+        let cal = Calendar.current
+        let now = scene.clock
+        func at(_ h: Int, _ m: Int, daysAgo: Int = 0) -> Date {
+            let day = cal.date(byAdding: .day, value: -daysAgo, to: now) ?? now
+            return cal.date(bySettingHour: h, minute: m, second: 0, of: day) ?? day
+        }
+        needsOnboarding = false
+        userData.alarmHour = 6
+        userData.alarmMinute = 50
+        userData.isAlarmActive = true
+        userData.isSmartAlarmEnabled = true
+        userData.travelMode = "transit"
+
+        // 1週間ぶんの睡眠（睡眠データの画面と、朝の一言に使われる）
+        let scores = [72, 65, 80, 77, 84, 70, 78]
+        let summaries = ["寝返りが少なく、落ち着いた眠りでした。", "夜中に何度か目が覚めたようです。", "ぐっすり眠れていました。",
+                         "前半は深く眠れていました。", "いびきが少なく、静かな夜でした。", "寝つきに少し時間がかかりました。",
+                         "後半は眠りが浅く、起きやすい状態でした。"]
+        userData.sleepReports = (0..<7).map { i in
+            let daysAgo = 6 - i
+            let start = at(23, 20 + i % 3 * 10, daysAgo: daysAgo + 1)
+            return SleepReport(date: at(6, 45, daysAgo: daysAgo), startDate: start, endDate: at(6, 45, daysAgo: daysAgo),
+                               score: scores[i], movementCount: 8 + i % 4, snoreCount: i % 3,
+                               summary: summaries[i], advice: "寝る30分前からスマホを置くと、もう少し深く眠れそうです。")
+        }
+        let latest = userData.sleepReports.last!
+        lastSleepScore = latest.score
+        lastSleepSummary = latest.summary
+        lastSleepAdvice = latest.advice
+
+        switch scene {
+        case .night:
+            selectedTab = 1
+            sleepSessionStart = at(23, 10)
+        case .sleep:
+            selectedTab = 0
+        case .morningRain, .morningClear, .morningDone:
+            selectedTab = 0
+            let rain = scene == .morningRain
+            backgroundImageName = rain ? "bg_rainy" : "bg_sunny"
+            isWeatherIconSystem = true
+            weatherIconName = rain ? "cloud.rain.fill" : "sun.max.fill"
+            currentTempFeelsLike = rain ? "9°C" : "14°C"
+            estimatedTravelTime = "32 分"
+            routeSummary = "JR中央線"   // 実際のアプリと同じく、路線名だけ
+            let tasks: [(String, String, Int)] = rain
+                // 実際の AI と同じく、登録した順番（洗顔→朝食→着替え→身支度）はそのまま。雨なので「傘を持つ」が足される
+                ? [("起きて水を一杯", "06:52", 3), ("洗顔", "06:55", 5), ("朝食", "07:00", 12),
+                   ("着替え", "07:12", 8), ("歯みがき・身支度", "07:20", 10), ("傘を持つ", "07:30", 2), ("出発", "07:35", 0)]
+                : [("起きて水を一杯", "06:52", 3), ("洗顔", "06:55", 5), ("朝食", "07:00", 15),
+                   ("着替え", "07:15", 10), ("歯みがき・身支度", "07:25", 10), ("出発", "07:35", 0)]
+            dailyTasks = tasks.enumerated().map { i, t in
+                var task = MyTask(title: t.0, time: t.1, duration: "\(t.2) min", source: t.0 == "出発" ? "system" : "ai")
+                task.isCompleted = scene == .morningDone || i < 2
+                return task
+            }
+            lastAIGenerationDate = now
+        }
+    }
+}
+#endif
