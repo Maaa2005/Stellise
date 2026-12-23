@@ -19,6 +19,8 @@ function handle_api(ApiRequest $request): ApiResponse
         'suggest_tasks' => ['POST', 'api_suggest_tasks', true],
         'delete_account' => ['DELETE', 'api_delete_account', true],
         'sync_entitlement' => ['POST', 'api_sync_entitlement', true],
+        'event' => ['POST', 'api_event', true],
+        'stats' => ['GET', 'api_stats', false],
     ];
     if (!isset($routes[$route])) {
         return ApiResponse::error(404, 'Not Found');
@@ -298,6 +300,9 @@ function build_task_prompt(array $p, bool $isPremium): string
    30分を超えるdurationは禁止。
 5. 禁止タスク（超重要）:
    「起きる」「起床する」「アラームを止める」など起床行為そのものをタスクにしないこと（スケジュールはすでに起きた後から始まる）。
+6. 余った時間（超重要）:
+   出発時刻まで時間が余っても、それを埋めるためのタスク（「出発準備」「最終確認」「自由時間」など）を作らないこと。
+   各タスクは目安の所要時間のまま置き、余った時間は「ゆとり」として最後のタスクと出発の間に空けておくこと。
 
 出力: [ {"title": "...", "time": "HH:MM", "duration": "XX min", "source": "ai"} ]
 - JSONのみを出力してください。Markdown記法や余計な文章は一切不要です。
@@ -362,6 +367,9 @@ FEEDBACK;
 7. 禁止タスク（超重要）:
    - 「起きる」「起床する」「目を覚ます」「アラームを止める」など、起床行為そのものは絶対にタスクにしないこと。
    - 「湯船に浸かる」「夕食」「就寝準備」など、日本の朝のルーティンとして不自然な行動を出力しないこと。
+8. 余った時間（超重要）:
+   出発時刻まで時間が余っても、それを埋めるためのタスク（「出発準備」「最終確認」「自由時間」など）を作らないこと。
+   各タスクは目安の所要時間のまま置き、余った時間は「ゆとり」として最後のタスクと出発の間に空けておくこと。
 
 【出力ルール】
 - 出発時刻には絶対に間に合わせること。
@@ -443,5 +451,6 @@ function api_delete_account(ApiRequest $request, string $uid): ApiResponse
     }
     quota_forget($uid);
     premium_forget($uid);
+    events_forget($uid);
     return ApiResponse::json(200, ['status' => 'deleted']);
 }

@@ -62,6 +62,10 @@ struct CompleteTaskIntent: AppIntent {
     static var description = IntentDescription("現在のタスクを完了済みにします。")
 
     func perform() async throws -> some IntentResult {
+        // 二度寝防止の間は、布団の中から声だけで完了にできないようにする
+        if await SnoozeGuard.shared.isActive {
+            return .result(dialog: "先にアプリを開いて、起きたことを確認してください。")
+        }
         guard var data = await SharedDataLoader.loadUserData() else {
             return .result(dialog: "データが見つかりません。")
         }

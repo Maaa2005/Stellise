@@ -47,6 +47,9 @@ struct UserData: Codable, Sendable {
     var nightlySnoreCount: Int = 0
     var nightlyMovementCount: Int = 0
 
+    /// どの時刻のアラームか（"06:45"）
+    var alarmKey: String { String(format: "%02d:%02d", alarmHour, alarmMinute) }
+
     enum CodingKeys: String, CodingKey {
         case bedFirmness, movementThreshold, homeAddress, lastScheduleDate
         case masterTasks, dailyTasks

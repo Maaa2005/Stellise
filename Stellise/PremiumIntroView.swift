@@ -30,6 +30,9 @@ struct PremiumIntroView: View {
             }
             .scrollBounceBehavior(.basedOnSize)
         }
+        .onAppear {
+            EventTracker.shared.track(context == .trialEnded ? .trialEndOfferShown : .paywallViewed)
+        }
     }
 
     private var content: some View {
@@ -54,9 +57,12 @@ struct PremiumIntroView: View {
             }
             
             VStack(alignment: .leading, spacing: 15) {
-                FeatureRow(icon: "sparkles", text: "AIによる執事モードのタスク提案")
-                FeatureRow(icon: "car.fill", text: "リアルタイム交通状況の自動監視")
-                FeatureRow(icon: "moon.zzz.fill", text: "すべての睡眠環境音の解放")
+                // 「執事モード」では何が嬉しいか伝わらないので、実際に AI がやることを書く
+                // （build_task_prompt の Pro 版: 天気に合わせて気づかいタスクを足す。順番は変えない。
+                //  寝不足の日のゆとりは無料版にもあるので、Pro だけの機能としては書かない）
+                FeatureRow(icon: "sparkles", text: "天気を見て、AIが段取りに気づかいを足す（雨なら「傘を持つ」など）")
+                FeatureRow(icon: "car.fill", text: "車・徒歩で渋滞を見つけたら、出発時刻と残りの支度を組み直す")
+                FeatureRow(icon: "moon.zzz.fill", text: "焚き火・波・雨の睡眠環境音")
             }
             .padding()
 
@@ -80,6 +86,11 @@ struct PremiumIntroView: View {
                             VStack(spacing: 2) {
                                 Text(planTitle(for: product))
                                     .fontWeight(.bold)
+                                // 年額は月あたりの金額も添える（請求額より目立たせない: ガイドライン 3.1.2）
+                                if isYearly(product) {
+                                    Text("月あたり \(monthlyEquivalent(product))")
+                                        .font(.caption2)
+                                }
                                 // App Store Connect で無料トライアルを設定すると自動表示される
                                 if let intro = product.subscription?.introductoryOffer,
                                    intro.paymentMode == .freeTrial {
@@ -151,7 +162,8 @@ struct PremiumIntroView: View {
         case .onboarding:
             return "最初の3朝は、Proのすべての機能を無料でお試しいただけます。\n支払い情報の入力は不要で、自動で課金されることはありません。"
         case .trialEnded:
-            return "3朝の無料体験が終わりました。\n天気や睡眠に合わせた朝の段取りを、明日からも続けませんか？"
+            // 明日から何がなくなるかを具体的に。無料でも AI の時間割は続くので、そこは正直に書く
+            return "3朝の無料体験が終わりました。\nAIが朝の時間割を作るのは、無料プランでも続きます。\nProを続けると、雨の日の「傘を持つ」など、天気に合わせたAIの気づかいと、渋滞の見張りも続きます。"
         case .upgrade:
             return nil
         }
@@ -189,6 +201,14 @@ struct PremiumIntroView: View {
             return "年額 \(product.displayPrice)\(yearlySavingsText)"
         }
         return "月額 \(product.displayPrice)"
+    }
+
+    /// 年額を12で割った金額（端数は切り捨て。例: 3,000円 → 250円）
+    private func monthlyEquivalent(_ product: Product) -> String {
+        var perMonth = product.price / 12
+        var rounded = Decimal()
+        NSDecimalRound(&rounded, &perMonth, 0, .down)
+        return rounded.formatted(product.priceFormatStyle.precision(.fractionLength(0)))
     }
 
     /// 「月額×12」と比べた年額プランの割引率（例: "（22%お得）"）

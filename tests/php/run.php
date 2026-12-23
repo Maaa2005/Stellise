@@ -11,6 +11,7 @@ require $root . '/core.php';
 require $root . '/firebase.php';
 require $root . '/quota.php';
 require $root . '/premium.php';
+require $root . '/events.php';
 require $root . '/handlers.php';
 
 const PROJECT = 'stellise-test';
@@ -59,7 +60,7 @@ function setup(array $fake = [], ?string $dir = null): void
         'gemini_api_key' => 'g', 'gemini_model_free' => 'lite', 'gemini_model_premium' => 'flash', 'gemini_model_fallback' => 'backup',
         'openweather_api_key' => 'w', 'google_maps_api_key' => 'm',
         'firebase_project_id' => PROJECT, 'service_account_path' => $dataDir . '/sa.json',
-        'data_dir' => $dir, 'bundle_id' => 'com.yuutokiwai.Stellise.dev', 'allow_sandbox' => true,
+        'data_dir' => $dir, 'bundle_id' => 'com.yuutokiwai.Stellise.dev', 'allow_sandbox' => true, 'admin_token' => 'secret-admin',
     ];
     $GLOBALS['stellise_quota_pdo'] = new PDO('sqlite::memory:');
     $GLOBALS['stellise_quota_pdo']->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
@@ -484,6 +485,55 @@ $tests['アカウント削除で体験・購入の記録も消える'] = functio
     assert(call('DELETE', '/delete_account', [], make_token())->status === 200);
     $left = $GLOBALS['stellise_quota_pdo']->query("SELECT COUNT(*) FROM entitlements WHERE uid = 'user-1'")->fetchColumn();
     assert((int) $left === 0);
+};
+
+// ---------- 継続率の計測 ----------
+function send_events(array $events, string $uid = 'user-1'): ApiResponse
+{
+    return call('POST', '/event', [], make_token(['sub' => $uid, 'exp' => $GLOBALS['stellise_now'] + 3600]), json_encode(['events' => $events]));
+}
+$tests['イベント：知っている種類だけ数え、同じ日の同じ種類はまとめる'] = function () {
+    setup();
+    $r = send_events([['name' => 'app_open'], ['name' => 'app_open'], ['name' => 'hack'], ['name' => 'night_started']]);
+    assert($r->status === 200 && $r->body['accepted'] === 3);
+    $rows = $GLOBALS['stellise_quota_pdo']->query("SELECT name, count FROM events ORDER BY name")->fetchAll(PDO::FETCH_KEY_PAIR);
+    assert($rows === ['app_open' => 2, 'night_started' => 1]);
+};
+$tests['イベント：7日チャレンジの印と完走も数える'] = function () {
+    setup();
+    $r = send_events([['name' => 'challenge_marked'], ['name' => 'challenge_completed']]);
+    assert($r->status === 200 && $r->body['accepted'] === 2, json_encode($r->body));
+};
+$tests['イベント：不正な形式は400、多すぎる件数も400'] = function () {
+    setup();
+    $token = make_token();
+    assert(call('POST', '/event', [], $token, 'x')->status === 400);
+    assert(call('POST', '/event', [], $token, json_encode(['events' => array_fill(0, 51, ['name' => 'app_open'])]))->status === 400);
+    assert(call('POST', '/event', [], null, json_encode(['events' => []]))->status === 401);
+};
+$tests['継続率：1日後・3日後に戻った人の割合、まだ来ていない日は null'] = function () {
+    setup();
+    $day0 = NOW;
+    foreach (['a', 'b', 'c', 'd'] as $u) {
+        $GLOBALS['stellise_now'] = $day0;
+        send_events([['name' => 'app_open']], $u);
+    }
+    $GLOBALS['stellise_now'] = $day0 + 86400;     // 1日後: a, b, c が戻る
+    foreach (['a', 'b', 'c'] as $u) send_events([['name' => 'morning_viewed']], $u);
+    $GLOBALS['stellise_now'] = $day0 + 3 * 86400; // 3日後: a だけ
+    send_events([['name' => 'departed']], 'a');
+    $r = call('GET', '/stats', [], null, '', );
+    assert($r->status === 404); // 合言葉なしは存在しないふり
+    $r = handle_api(new ApiRequest('GET', '/stats', [], ['X-Admin-Token' => 'secret-admin']));
+    assert($r->status === 200, json_encode($r->body));
+    $c = $r->body['cohorts'][0];
+    assert($c['new_users'] === 4 && $c['d1_rate'] === 0.75 && $c['d3_rate'] === 0.25 && $c['d7_rate'] === null, json_encode($c));
+    assert($r->body['users_reaching_each_step']['departed'] === 1);
+    assert($r->body['summary']['active_trials'] === 0); // 3日後の夕方なので3朝無料はもう終わっている
+};
+$tests['継続率：間違った合言葉は404'] = function () {
+    setup();
+    assert(handle_api(new ApiRequest('GET', '/stats', [], ['X-Admin-Token' => 'wrong']))->status === 404);
 };
 
 ini_set('zend.assertions', '1');

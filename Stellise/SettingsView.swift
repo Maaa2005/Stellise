@@ -209,6 +209,12 @@ struct SettingsView: View {
                     Button("サーバーと再同期") {
                         Task { await subscriptionManager.updateStatus() }
                     }
+                    // 7日待たずにお祝いまで確かめる。6つにしてから朝のタスクを全部終えると7つ目がつく
+                    Button("7日チャレンジ：印を6つにする") { MorningChallenge.shared.debugSetMarks(6) }
+                    Button("7日チャレンジ：リセット") { MorningChallenge.shared.restart() }
+                    // 初期設定の直後に出す「明日の朝の段取り」と、朝の画面の案内を確かめる
+                    Button("初回の段取り画面を出す") { appState.showFirstPlanPreview = true }
+                    Button("朝の画面の案内をもう一度出す") { UserDefaults.standard.set(false, forKey: "didDismissMorningHint") }
                     Toggle("プレミアム強制ON", isOn: $subscriptionManager.isDebugModeEnabled)
                         .tint(.red)
                         .onChange(of: subscriptionManager.isDebugModeEnabled) { _, _ in

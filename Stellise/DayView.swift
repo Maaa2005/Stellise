@@ -6,6 +6,11 @@ struct DayView: View {
 
     @EnvironmentObject var appState: AppState
     @State private var isShowingReportModal: Bool = false
+    @ObservedObject private var challenge = MorningChallenge.shared
+    @ObservedObject private var snoozeGuard = SnoozeGuard.shared
+    @State private var isShowingWakeCheck = false
+    /// 朝の画面の使い方の案内を閉じたか（最初の数回だけ出す）
+    @AppStorage("didDismissMorningHint") private var didDismissMorningHint = false
     @EnvironmentObject var subscriptionManager: SubscriptionManager
     @Environment(\.requestReview) private var requestReview
     
@@ -159,6 +164,11 @@ struct DayView: View {
                         }
                         .padding(.vertical, 24)
                         
+                        if let plan = snoozeGuard.plan, plan.isActive(at: Date()) {
+                            SnoozeGuardBanner(plan: plan) { isShowingWakeCheck = true }
+                                .padding(.top, 8)
+                        }
+
                         // タスクリスト
                         if appState.dailyTasks.isEmpty {
                             Spacer()
@@ -216,16 +226,58 @@ struct DayView: View {
                             .background(.ultraThinMaterial)
                             .cornerRadius(32)
                             .transition(.scale(scale: 0.9).combined(with: .opacity))
-                            // 「準備完了」= ユーザー体験のピークでレビューを依頼（30日に1回まで）
-                            .onAppear { requestReviewIfAppropriate() }
+                            .onAppear {
+                                EventTracker.shared.trackOncePerDay(.departed)
+                                // 7日チャレンジの印は「今日作ったタスク」を全部終えた朝だけ。
+                                // 前の日のタスクが終わったまま残っていても、今日の印にはしない
+                                let tasksAreToday = appState.lastAIGenerationDate.map { Calendar.current.isDateInToday($0) } ?? false
+                                let justCompleted = tasksAreToday && challenge.markToday()
+                                // 「準備完了」= ユーザー体験のピークでレビューを依頼（30日に1回まで）。
+                                // 完走のお祝いと重なる日は出さない
+                                if !justCompleted {
+                                    requestReviewIfAppropriate()
+                                }
+                            }
+
+                            ChallengeProgressCard(challenge: challenge)
+                                .padding(.top, 16)
+                                .transition(.opacity)
                             Spacer()
                             
                         } else {
                             // コンパクトなタスク一覧。タップで完了、ドラッグで並び替え。
                             VStack(spacing: 12) {
+                                // 最初だけ、何をすればいいかを1行で伝える（「使い方がよくわからない」への対応）
+                                if !didDismissMorningHint {
+                                    HStack(spacing: 10) {
+                                        Image(systemName: "hand.tap")
+                                        Text("一番上が、今やること。終わったらタップ")
+                                            .font(.footnote.weight(.semibold))
+                                        Spacer(minLength: 0)
+                                        Button {
+                                            withAnimation { didDismissMorningHint = true }
+                                        } label: {
+                                            Image(systemName: "xmark")
+                                                .font(.caption.weight(.bold))
+                                                .padding(6)
+                                        }
+                                        .accessibilityLabel("案内を閉じる")
+                                    }
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 10)
+                                    .background(Color.appAccent.opacity(0.85), in: RoundedRectangle(cornerRadius: 14))
+                                    .padding(.horizontal, 16)
+                                    .transition(.opacity)
+                                }
                                 // AIがタスクを足すと画面に収まらないことがあるのでスクロール可能にする
                                 ScrollView(.vertical, showsIndicators: false) {
                                     TaskListView(
+                                        canComplete: {
+                                            guard snoozeGuard.isActive else { return true }
+                                            isShowingWakeCheck = true
+                                            return false
+                                        },
                                         onFeedbackGood: { task in appState.recordFeedback(taskTitle: task.title, isGood: true) },
                                         onFeedbackBad: { task in appState.recordFeedback(taskTitle: task.title, isGood: false) }
                                     )
@@ -256,6 +308,7 @@ struct DayView: View {
             }
 
             .onAppear {
+            EventTracker.shared.trackOncePerDay(.morningViewed)
             // タスクは自動生成しない（アラーム発火 or 手動「生成」ボタンで作る）
             // レポートモーダルは「新しいレポートが出た直後の1回だけ」表示する
             // （以前は lastSleepScore > 0 の間、タブを切り替えるたびに再表示されていた）
@@ -271,7 +324,22 @@ struct DayView: View {
             appState.stopMorningTrafficMonitoring()
         }
         .onChange(of: appState.dailyTasks) { _, _ in
-            appState.cancelSnoozeGuardIfNeeded()
+            appState.trimSnoozeGuard()
+        }
+        // 7日チャレンジの完走のお祝い（1回だけ）
+        .overlay {
+            if challenge.shouldCelebrate {
+                ChallengeCelebrationView { withAnimation { challenge.celebrationShown() } }
+                    .transition(.opacity)
+                    .zIndex(10)
+            }
+        }
+        .animation(.easeInOut(duration: 0.3), value: challenge.shouldCelebrate)
+        .sheet(isPresented: $isShowingWakeCheck) {
+            WakeCheckView(
+                onPassed: { appState.finishSnoozeGuard(); isShowingWakeCheck = false },
+                onSkipped: { appState.finishSnoozeGuard(); isShowingWakeCheck = false }
+            )
         }
         .sheet(isPresented: $isShowingReportModal) {
             SleepReportModalView().presentationDetents([.medium, .large])

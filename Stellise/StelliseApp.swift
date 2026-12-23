@@ -117,6 +117,12 @@ struct StelliseApp: App {
                     .environmentObject(subscriptionManager)
                     .environmentObject(appState)
             }
+            // 初期設定の直後に、明日の朝の段取りを1回見せる
+            .sheet(isPresented: $appState.showFirstPlanPreview) {
+                FirstPlanPreviewView()
+                    .environmentObject(subscriptionManager)
+                    .environmentObject(appState)
+            }
             
             // --- ライフサイクル管理 ---
             .onChange(of: appState.selectedTab) { oldTab, newTab in
@@ -150,9 +156,15 @@ struct StelliseApp: App {
                     currentHour = Calendar.current.component(.hour, from: Date())
                     checkTimeAndSwitchTab()
                     handlePendingAlarmKitAlarm()
+                    appState.continueAfterLockScreenStop(isPremium: subscriptionManager.isPremium)
+                    appState.upgradeMorningAlarmIfNeeded()
+                    EventTracker.shared.trackOncePerDay(.appOpen)
+                    // 夜の「明日の作戦」は予定が変わるので、開くたびに作り直す
+                    appState.scheduleBedtimeReminder()
                     Task {
                         await appState.fetchWeatherForCurrentLocation()
                         await subscriptionManager.updateStatus()
+                        await EventTracker.shared.flush()
                     }
                 }
             }
@@ -193,7 +205,7 @@ struct StelliseApp: App {
         do {
             let alarms = try AlarmManager.shared.alarms
             // 朝アラーム または スヌーズガードアラームが鳴動中なら画面を立ち上げる
-            let triggerIDs: Set<UUID> = [appState.morningAlarmID, appState.snoozeGuardAlarmID]
+            let triggerIDs = Set(SnoozeGuard.alarmIDs + [AppState.morningAlarmID])
             if alarms.first(where: { triggerIDs.contains($0.id) && $0.state == .alerting }) != nil {
                 appState.isAlarmFinished = false
                 appState.isAlarmRinging = true
@@ -208,6 +220,11 @@ struct StelliseApp: App {
     private func checkTimeAndSwitchTab() {
         // アラーム中やオンボーディング中は勝手に切り替えない
         if appState.isAlarmRinging || appState.needsOnboarding { return }
+        // 二度寝防止の間は、何時に起きる人でも確認できるように朝画面にする
+        if SnoozeGuard.shared.isActive {
+            if appState.selectedTab != 0 { appState.selectedTab = 0 }
+            return
+        }
 
         let hour = Calendar.current.component(.hour, from: Date())
 

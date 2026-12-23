@@ -335,7 +335,7 @@
 				ASSETCATALOG_COMPILER_WIDGET_BACKGROUND_COLOR_NAME = WidgetBackground;
 				CODE_SIGN_ENTITLEMENTS = StelliSeAlarmWidget/StelliSeAlarmWidget.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 15;
+				CURRENT_PROJECT_VERSION = 17;
 				DEVELOPMENT_TEAM = MA8N4K6DY9;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = StelliSeAlarmWidget/Info.plist;
@@ -347,7 +347,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.4.0;
+				MARKETING_VERSION = 1.5.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.yuutokiwai.Stellise.dev.StelliSeAlarmWidget;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -367,7 +367,7 @@
 				ASSETCATALOG_COMPILER_WIDGET_BACKGROUND_COLOR_NAME = WidgetBackground;
 				CODE_SIGN_ENTITLEMENTS = StelliSeAlarmWidget/StelliSeAlarmWidget.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 15;
+				CURRENT_PROJECT_VERSION = 17;
 				DEVELOPMENT_TEAM = MA8N4K6DY9;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = StelliSeAlarmWidget/Info.plist;
@@ -379,7 +379,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.4.0;
+				MARKETING_VERSION = 1.5.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.yuutokiwai.Stellise.dev.StelliSeAlarmWidget;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -523,7 +523,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = Stellise/StelliseDebug.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 15;
+				CURRENT_PROJECT_VERSION = 17;
 				DEVELOPMENT_TEAM = MA8N4K6DY9;
 				ENABLE_PREVIEWS = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
@@ -535,7 +535,7 @@
 				INFOPLIST_KEY_NSLocationAlwaysAndWhenInUseUsageDescription = "出発地点の天気情報や、目的地までのリアルタイムの交通状況を監視し、最適なアラーム時間を計算するために位置情報を使用します。";
 				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "出発地点の天気情報や、目的地までのリアルタイムの交通状況を監視し、最適なアラーム時間を計算するために位置情報を使用します。";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "睡眠中のいびきや環境音をAIで解析し、睡眠品質を測定するためにマイクを使用します。音声データはデバイス内で処理されます。";
-				INFOPLIST_KEY_NSMotionUsageDescription = "寝返りなどの体動を検知して睡眠サイクルを分析したり、スマホを伏せた際の「省電力モード」を有効にするために使用します。";
+				INFOPLIST_KEY_NSMotionUsageDescription = "寝返りなどの体動を検知して睡眠サイクルを分析したり、スマホを伏せた際の「省電力モード」を有効にしたり、朝に起きたことを歩数で確認したりするために使用します。";
 				INFOPLIST_KEY_NSSiriUsageDescription = "Siriを使って、次のタスクの読み上げや、タスクの完了操作を行うために使用します。";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
@@ -548,7 +548,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.4.0;
+				MARKETING_VERSION = 1.5.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.yuutokiwai.Stellise.dev;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
@@ -569,7 +569,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = Stellise/Stellise.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 15;
+				CURRENT_PROJECT_VERSION = 17;
 				DEVELOPMENT_TEAM = MA8N4K6DY9;
 				ENABLE_PREVIEWS = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
@@ -581,7 +581,7 @@
 				INFOPLIST_KEY_NSLocationAlwaysAndWhenInUseUsageDescription = "出発地点の天気情報や、目的地までのリアルタイムの交通状況を監視し、最適なアラーム時間を計算するために位置情報を使用します。";
 				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "出発地点の天気情報や、目的地までのリアルタイムの交通状況を監視し、最適なアラーム時間を計算するために位置情報を使用します。";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "睡眠中のいびきや環境音をAIで解析し、睡眠品質を測定するためにマイクを使用します。音声データはデバイス内で処理されます。";
-				INFOPLIST_KEY_NSMotionUsageDescription = "寝返りなどの体動を検知して睡眠サイクルを分析したり、スマホを伏せた際の「省電力モード」を有効にするために使用します。";
+				INFOPLIST_KEY_NSMotionUsageDescription = "寝返りなどの体動を検知して睡眠サイクルを分析したり、スマホを伏せた際の「省電力モード」を有効にしたり、朝に起きたことを歩数で確認したりするために使用します。";
 				INFOPLIST_KEY_NSSiriUsageDescription = "Siriを使って、次のタスクの読み上げや、タスクの完了操作を行うために使用します。";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
@@ -594,7 +594,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.4.0;
+				MARKETING_VERSION = 1.5.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.yuutokiwai.Stellise.dev;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
