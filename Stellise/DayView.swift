@@ -7,6 +7,8 @@ struct DayView: View {
     @EnvironmentObject var appState: AppState
     @State private var isShowingReportModal: Bool = false
     @ObservedObject private var challenge = MorningChallenge.shared
+    @ObservedObject private var snoozeGuard = SnoozeGuard.shared
+    @State private var isShowingWakeCheck = false
     /// 朝の画面の使い方の案内を閉じたか（最初の数回だけ出す）
     @AppStorage("didDismissMorningHint") private var didDismissMorningHint = false
     @EnvironmentObject var subscriptionManager: SubscriptionManager
@@ -162,6 +164,11 @@ struct DayView: View {
                         }
                         .padding(.vertical, 24)
                         
+                        if let plan = snoozeGuard.plan, plan.isActive(at: Date()) {
+                            SnoozeGuardBanner(plan: plan) { isShowingWakeCheck = true }
+                                .padding(.top, 8)
+                        }
+
                         // タスクリスト
                         if appState.dailyTasks.isEmpty {
                             Spacer()
@@ -266,6 +273,11 @@ struct DayView: View {
                                 // AIがタスクを足すと画面に収まらないことがあるのでスクロール可能にする
                                 ScrollView(.vertical, showsIndicators: false) {
                                     TaskListView(
+                                        canComplete: {
+                                            guard snoozeGuard.isActive else { return true }
+                                            isShowingWakeCheck = true
+                                            return false
+                                        },
                                         onFeedbackGood: { task in appState.recordFeedback(taskTitle: task.title, isGood: true) },
                                         onFeedbackBad: { task in appState.recordFeedback(taskTitle: task.title, isGood: false) }
                                     )
@@ -312,7 +324,7 @@ struct DayView: View {
             appState.stopMorningTrafficMonitoring()
         }
         .onChange(of: appState.dailyTasks) { _, _ in
-            appState.cancelSnoozeGuardIfNeeded()
+            appState.trimSnoozeGuard()
         }
         // 7日チャレンジの完走のお祝い（1回だけ）
         .overlay {
@@ -323,6 +335,12 @@ struct DayView: View {
             }
         }
         .animation(.easeInOut(duration: 0.3), value: challenge.shouldCelebrate)
+        .sheet(isPresented: $isShowingWakeCheck) {
+            WakeCheckView(
+                onPassed: { appState.finishSnoozeGuard(); isShowingWakeCheck = false },
+                onSkipped: { appState.finishSnoozeGuard(); isShowingWakeCheck = false }
+            )
+        }
         .sheet(isPresented: $isShowingReportModal) {
             SleepReportModalView().presentationDetents([.medium, .large])
         }
