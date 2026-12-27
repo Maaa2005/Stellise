@@ -6,7 +6,7 @@ struct NightView: View {
     @EnvironmentObject var subscriptionManager: SubscriptionManager
     
     @State private var isShowingTimePicker = false
-    @State private var now = Date()
+    @State private var now = AppClock.now()
     /// 1秒ごとの見張り（アラーム判定用）。以前は body の中で Timer.publish を作っていて、
     /// 描き直すたびにタイマーが作り直されていた。@State に持って1つを使い続ける
     @State private var ticker = Timer.publish(every: 1.0, on: .main, in: .common).autoconnect()
@@ -104,17 +104,20 @@ struct NightView: View {
             } // VStackここまで
         } // ZStackここまで
         .onAppear {
-            now = Date()
-            appState.isAlarmFinished = false
-            startSleepMonitoring()
-            appState.requestNotificationPermission() // AlarmKit 権限ポップアップ（未許可時のみ表示）
-            appState.scheduleMorningAlarm()
-            UIApplication.shared.isIdleTimerDisabled = true
+            now = AppClock.now()
+            if !AppMode.isDemo {
+                appState.isAlarmFinished = false
+                startSleepMonitoring()
+                appState.requestNotificationPermission() // AlarmKit 権限ポップアップ（未許可時のみ表示）
+                appState.scheduleMorningAlarm()
+                UIApplication.shared.isIdleTimerDisabled = true
+            }
             withAnimation(.easeOut(duration: 1.4)) {
                 hasAppeared = true
             }
         }
         .onDisappear {
+            guard !AppMode.isDemo else { return }
             appState.sleepSoundManager.stopSound()
             
             // ★★★ 追加: 画面を離れる時はオートロックを元の設定(有効)に戻す ★★★
@@ -153,7 +156,8 @@ struct NightView: View {
         }
         // ※アラーム画面の表示は StelliseApp 側 (zIndex 999 のオーバーレイ) に一本化。
         //   ここでも fullScreenCover を出すと二重表示になり、画面輝度の保存/復元が壊れる。
-        .onReceive(ticker) { nowTime in
+        .onReceive(ticker) { _ in
+            let nowTime = AppClock.now()
             // タイマー監視・スマートアラーム判定ロジック (維持)
             // 画面に出す値は「変わったときだけ」書き換える。毎秒書き換えると、ぼかしや星を含む画面全体が毎秒描き直される
             if !Calendar.current.isDate(nowTime, equalTo: now, toGranularity: .minute) {
@@ -181,6 +185,8 @@ struct NightView: View {
                 preDawnProgress = newPreDawn
             }
 
+            // 撮影中もリングは描くが、時刻を変更してもアラームは動かさない。
+            guard !AppMode.isDemo else { return }
             // スマートアラーム窓判定 (30分前から)。設定OFF・アラームOFFのときは開かない
             let inWindow = timeUntilAlarm <= 1800 && timeUntilAlarm > 0
                 && appState.userData.isSmartAlarmEnabled
@@ -383,6 +389,7 @@ struct NightView: View {
 
                 // ロックオーバーレイ
                 Button {
+                    guard !AppMode.isDemo else { return }
                     isShowingPremium = true
                 } label: {
                     VStack(spacing: 8) {

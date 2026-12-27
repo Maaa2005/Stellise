@@ -291,13 +291,14 @@ struct SettingsView: View {
                 //   ログアウトは意味を持たず（データが孤立するだけ）誤解を招く。
                 Section(footer: Text("アカウントを削除すると、これまでの睡眠データや設定がすべて消去され、復元することはできません。")) {
                     Button(appState.isDeletingAccount ? "削除中…" : "アカウントを完全に削除", role: .destructive) {
+                        guard !AppMode.isDemo else { return }
                         guard let uid = Auth.auth().currentUser?.uid, !uid.isEmpty else {
                             deleteErrorMessage = "アカウントを確認できません。しばらくしてからもう一度お試しください。"
                             return
                         }
                         deletionUID = uid
                     }
-                    .disabled(appState.isDeletingAccount)
+                    .disabled(AppMode.isDemo || appState.isDeletingAccount)
                 }
             }
             .listStyle(.insetGrouped)
@@ -543,6 +544,7 @@ struct SettingsView: View {
         }
 
     private func deleteAccount(for uid: String) {
+        guard !AppMode.isDemo else { return }
         Task {
             do {
                 try await appState.deleteAccount(for: uid)

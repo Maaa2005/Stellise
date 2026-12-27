@@ -2,6 +2,7 @@
 // awk '!/^import (StoreKit|FirebaseAuth)$/' Stellise/SubscriptionManager.swift tests/swift/subscription.swift | swift -
 import Foundation
 
+nonisolated enum AppMode { static let isDemo = false }
 func debugLog(_ message: String) {}
 enum Clock { static var now = Date(timeIntervalSince1970: 1_900_000_000) }
 extension Date { init() { self = Clock.now } }

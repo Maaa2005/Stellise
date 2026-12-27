@@ -1,6 +1,7 @@
 // Run via auth_requests.py. Only service boundaries and unrelated AppState fields are doubles.
 import Foundation
 
+nonisolated enum AppMode { static let isDemo = false }
 var failures = 0
 func check(_ ok: Bool, _ message: String) {
     if !ok { print("FAIL:", message); failures += 1 }

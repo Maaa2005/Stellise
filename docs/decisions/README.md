@@ -184,3 +184,11 @@
 ### C-10. 課金は StoreKit 2 ✅
 - 起動直後からトランザクションを監視する（審査の必須条件）
 - 購入の確かさはサーバーで検証する（A-6）。アプリが Firestore に `isPremium` を書く処理は 2026-12 に廃止
+
+
+### C-13. サイトと App Store のスクリーンショットは、デバッグ版の「サンプルの場面」で本物の画面を撮る ✅（2026-12）
+- 以前のサイトの画像は、タスクが空・気温「--°C」・出発「--:--」の画面だった。売りの「次にやることが並んだ朝」が一度も映っていなかった
+- デバッグ版だけ、起動引数 `-demo <morning-rain|morning-clear|morning-done|night|sleep>` で時刻を固定し、サンプルのタスク・天気・睡眠の記録を入れて起動する（`AppClock.swift`、`AppState.applyDemo`）。描画はアプリそのもの。本番のビルドには入らない（`#if DEBUG`）
+- サンプルの場面では、通信・保存・マイク・アラームと通知の許可を止める（許可のダイアログが写り込むのと、手元のデータを上書きしないため）
+- 文言は実際の表示に合わせる。路線の欄に「雨のため5分早めに出発」と入れかけたが、本物のアプリは路線名しか出さないのでやめた
+- 撮り方: `xcrun simctl launch <端末> com.yuutokiwai.Stellise.dev -demo morning-rain` → `xcrun simctl io <端末> screenshot`。マイク・位置・カレンダーは `simctl privacy grant` で先に許可。AlarmKit の許可は simctl で出せない

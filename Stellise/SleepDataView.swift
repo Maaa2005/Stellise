@@ -76,10 +76,13 @@ struct SleepDataView: View {
             settingsGear
         }
         .sheet(isPresented: $isShowingSettings) {
-            SettingsView()
-                .environmentObject(appState)
-                .environmentObject(subscriptionManager)
-                .preferredColorScheme(.dark)
+            // @AppStorage を持つ設定画面は撮影時には生成もしない。
+            if !AppMode.isDemo {
+                SettingsView()
+                    .environmentObject(appState)
+                    .environmentObject(subscriptionManager)
+                    .preferredColorScheme(.dark)
+            }
         }
         .sheet(isPresented: $isShowingFullReport) {
             SleepReportModalView()
@@ -131,7 +134,7 @@ struct SleepDataView: View {
     private var weekRings: [(label: String, score: Int?, isToday: Bool)] {
         let labels = ["M", "T", "W", "T", "F", "S", "S"]
         let calendar = Calendar.current
-        let today = calendar.startOfDay(for: Date())
+        let today = calendar.startOfDay(for: AppClock.now())
         let weekday = calendar.component(.weekday, from: today)
         let daysSinceMonday = (weekday + 5) % 7
         let monday = calendar.date(byAdding: .day, value: -daysSinceMonday, to: today) ?? today
@@ -315,6 +318,7 @@ struct SleepDataView: View {
             .accessibilityValue(appState.userData.isSmartAlarmEnabled ? "オン" : "オフ")
 
             Button {
+                guard !AppMode.isDemo else { return }
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 if subscriptionManager.isPremium {
                     isShowingSoundPicker = true
@@ -448,6 +452,7 @@ struct SleepDataView: View {
             HStack {
                 Spacer()
                 Button {
+                    guard !AppMode.isDemo else { return }
                     let g = UIImpactFeedbackGenerator(style: .light); g.impactOccurred()
                     isShowingSettings = true
                 } label: {

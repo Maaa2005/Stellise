@@ -2,6 +2,7 @@
 import Foundation
 import Combine
 
+nonisolated enum AppMode { static let isDemo = false }
 final class AppState {
     // APP STATE METHODS
     init() { userData = UserData() }

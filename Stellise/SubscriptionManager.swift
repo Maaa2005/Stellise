@@ -8,7 +8,7 @@ enum StelliseAPI {
     static let baseURL = "https://stellise-app.com/api/v1"
 
     static func authorizedRequest(path: String, method: String = "GET", for uid: String) async -> URLRequest? {
-        guard let url = URL(string: baseURL + path),
+        guard !AppMode.isDemo, let url = URL(string: baseURL + path),
               var request = await authorizedRequest(url: url, method: method, for: uid) else { return nil }
         request.timeoutInterval = 20
         return request
@@ -28,7 +28,7 @@ enum StelliseAPI {
     }
 
     static func waitForSignedInUser(timeout: TimeInterval = 10) async -> User? {
-        guard !Task.isCancelled else { return nil }
+        guard !AppMode.isDemo, !Task.isCancelled else { return nil }
         if let user = Auth.auth().currentUser { return user }
         let clock = ContinuousClock()
         let deadline = clock.now + .seconds(timeout)
@@ -62,7 +62,7 @@ class SubscriptionManager: ObservableObject {
 
     @Published private var access: Access?
     private var currentAccess: Access? {
-        guard let access, access.uid == Auth.auth().currentUser?.uid else { return nil }
+        guard !AppMode.isDemo, let access, access.uid == Auth.auth().currentUser?.uid else { return nil }
         return access
     }
 
@@ -102,6 +102,8 @@ class SubscriptionManager: ObservableObject {
     private var updateListenerTask: Task<Void, Never>? = nil
     
     init() {
+        // 撮影時は Firebase を初期化せず、StoreKit の取引も受け取らない。
+        guard !AppMode.isDemo else { return }
         // ★ 審査通過の絶対条件: アプリ起動時からバックグラウンドでトランザクションを監視する
         updateListenerTask = listenForTransactions()
         
@@ -152,6 +154,7 @@ class SubscriptionManager: ObservableObject {
     
     /// App Storeから商品情報(価格など)を取得する
     func loadProducts() async {
+        guard !AppMode.isDemo else { return }
         do {
             self.products = try await Product.products(for: ProductID.allCases.map { $0.rawValue })
         } catch {
@@ -161,6 +164,7 @@ class SubscriptionManager: ObservableObject {
     
     /// ユーザーが購入ボタンを押した時の処理
     func purchase(_ product: Product) async {
+        guard !AppMode.isDemo else { return }
         do {
             let result = try await product.purchase()
             switch result {
@@ -186,6 +190,7 @@ class SubscriptionManager: ObservableObject {
     
     /// 現在プレミアムプランが有効かどうかを確認する
     func updateStatus() async {
+        guard !AppMode.isDemo else { return }
         revision &+= 1
         let started = revision
         var uid = Auth.auth().currentUser?.uid
@@ -261,6 +266,7 @@ class SubscriptionManager: ObservableObject {
     }
 
     private func syncWithServer(signedTransactions: [String]?, uid: String, started: UInt64) async {
+        guard !AppMode.isDemo else { return }
         let payload = signedTransactions.map { ["signed_transactions": $0] } ?? [:]
         guard var request = await StelliseAPI.authorizedRequest(path: "/sync_entitlement", method: "POST", for: uid),
               isCurrent(started), let body = try? JSONEncoder().encode(payload) else { return }
@@ -291,6 +297,7 @@ class SubscriptionManager: ObservableObject {
     
     /// 機種変更時などの「購入の復元」処理
     func restore() async {
+        guard !AppMode.isDemo else { return }
         do {
             // AppStore.sync() は強制的にApp Storeと通信し、レシート情報を最新にする(iOS 15+)
             try await AppStore.sync()

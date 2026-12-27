@@ -1,4 +1,5 @@
 // bash tests/swift/account-deletion.sh で製品の削除処理と一緒に実行する。
+nonisolated enum AppMode { static let isDemo = false }
 var events: [String] = []
 func debugLog(_ message: String) {}
 

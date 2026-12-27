@@ -5,6 +5,7 @@ import CoreLocation
 class MapKitHelper {
     
     static func calculateTravelTime(from origin: CLLocationCoordinate2D, to address: String, mode: String) async -> Int? {
+        guard !AppMode.isDemo else { return nil }
         // 住所から座標へ変換
         guard let geocodingRequest = MKGeocodingRequest(addressString: address),
               let destination = try? await geocodingRequest.mapItems.first else {
