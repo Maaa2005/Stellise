@@ -132,10 +132,36 @@ function cert_has_oid(array $parsed, string $oid): bool
     return array_key_exists($oid, $parsed['extensions'] ?? []);
 }
 
-/**
- * Apple が署名した JWS を検証し、ペイロードを返す。不正なら null。
- * ルートは同梱の Apple Root CA - G3（指紋で固定）。テストでは $GLOBALS['stellise_apple_root'] で差し替える。
- */
+/** 配布時と同じく、同梱した証明書そのものの形式と指紋を確認する。 */
+function apple_root_pem(): ?string
+{
+    $path = __DIR__ . '/AppleRootCA-G3.pem';
+    $test = PHP_SAPI === 'cli' && isset($GLOBALS['stellise_apple_root']);
+    if (!$test && (!is_file($path) || is_link($path))) {
+        return null;
+    }
+    $pem = $test ? $GLOBALS['stellise_apple_root'] : @file_get_contents($path);
+    if (!is_string($pem) || !str_starts_with($pem, '-----BEGIN CERTIFICATE-----')
+        || !function_exists('openssl_x509_read') || !function_exists('openssl_x509_verify')) {
+        return null;
+    }
+    $cert = @openssl_x509_read($pem);
+    if ($cert === false || !openssl_x509_export($cert, $canonical)
+        || str_replace(["\r", "\n"], '', $pem) !== str_replace(["\r", "\n"], '', $canonical)) {
+        return null;
+    }
+    if (!$test) {
+        $info = openssl_x509_parse($cert);
+        $now = stellise_now();
+        if (!hash_equals(APPLE_ROOT_G3_SHA256, (string) openssl_x509_fingerprint($cert, 'sha256'))
+            || !is_array($info) || $now < $info['validFrom_time_t'] || $now > $info['validTo_time_t']) {
+            return null;
+        }
+    }
+    return $canonical;
+}
+
+/** Apple が署名した JWS を検証し、ペイロードを返す。不正なら null。 */
 function apple_verify_jws(string $jws): ?array
 {
     $parts = explode('.', $jws);
@@ -150,7 +176,7 @@ function apple_verify_jws(string $jws): ?array
         return null;
     }
     $x5c = $header['x5c'] ?? null;
-    if (!is_array($x5c) || count($x5c) !== 3) {
+    if (!is_array($x5c) || !array_is_list($x5c) || count($x5c) !== 3) {
         return null;
     }
     $ders = array_map(static fn ($c) => is_string($c) ? base64_decode($c, true) : false, $x5c);
@@ -160,11 +186,8 @@ function apple_verify_jws(string $jws): ?array
     [$leafDer, $interDer, $rootDer] = $ders;
 
     // ルートは「送られてきたもの」ではなく、こちらが持っている Apple のルートと一致するものだけ信じる
-    $rootPem = $GLOBALS['stellise_apple_root'] ?? (string) file_get_contents(__DIR__ . '/AppleRootCA-G3.pem');
-    $expectedFingerprint = isset($GLOBALS['stellise_apple_root'])
-        ? openssl_x509_fingerprint($rootPem, 'sha256')
-        : APPLE_ROOT_G3_SHA256;
-    if (!hash_equals((string) $expectedFingerprint, hash('sha256', $rootDer))) {
+    $rootPem = apple_root_pem();
+    if ($rootPem === null || !hash_equals($rootPem, der_to_pem($rootDer))) {
         return null;
     }
     $leafPem = der_to_pem($leafDer);
@@ -228,27 +251,41 @@ function api_sync_entitlement(ApiRequest $request, string $uid): ApiResponse
     if (strlen($request->body) > MAX_BODY_BYTES) {
         return ApiResponse::error(413, 'Payload Too Large');
     }
-    $data = $request->body === '' ? [] : json_decode($request->body, true);
-    if (!is_array($data)) {
+    // {} と [] を区別する。明示された空の配列だけが「購入なし」。
+    $data = $request->body === '' ? new stdClass() : json_decode($request->body);
+    if (!is_object($data)) {
         return ApiResponse::error(400, 'Invalid payload');
     }
+    $transactions = null;
+    if (property_exists($data, 'signed_transactions')) {
+        $list = $data->signed_transactions;
+        if (!is_array($list) || count($list) > 10) {
+            return ApiResponse::error(400, 'Invalid payload');
+        }
+        if (apple_root_pem() === null) {
+            return ApiResponse::error(503, 'Server Unavailable');
+        }
+        // 未検証の項目があれば全件揃ったとは言えない。購入の紐付けも期限も変えない。
+        $transactions = [];
+        foreach ($list as $jws) {
+            $tx = is_string($jws) ? apple_verify_jws($jws) : null;
+            if ($tx === null) {
+                $transactions = null;
+                break;
+            }
+            $transactions[] = $tx;
+        }
+    }
+
     $pdo = premium_db();
     if ($pdo === null || entitlement_row($uid) === null) {
         return ApiResponse::error(503, 'Server Unavailable');
     }
-
-    // signed_transactions を送ってきたら、それが StoreKit の「今の権利」のすべて。
-    // 空なら購入なし（解約・返金後）として扱う。減らす方向は本人にしか影響しないので信じてよい。
-    if (array_key_exists('signed_transactions', $data)) {
-        $list = $data['signed_transactions'];
-        if (!is_array($list) || !array_is_list($list) || count($list) > 10) {
-            return ApiResponse::error(400, 'Invalid payload');
-        }
+    if ($transactions !== null) {
         $best = 0;
         $product = null;
-        foreach ($list as $jws) {
-            $tx = is_string($jws) ? apple_verify_jws($jws) : null;
-            $expires = $tx === null ? null : pro_expiry_from_transaction($tx);
+        foreach ($transactions as $tx) {
+            $expires = pro_expiry_from_transaction($tx);
             if ($expires === null || !claim_purchase($pdo, (string) $tx['originalTransactionId'], $uid)) {
                 continue;
             }
@@ -276,12 +313,13 @@ function api_sync_entitlement(ApiRequest $request, string $uid): ApiResponse
     ]);
 }
 
-function premium_forget(string $uid): void
+function premium_forget(PDO $pdo, string $uid): bool
 {
-    $pdo = premium_db();
-    $pdo?->prepare('DELETE FROM entitlements WHERE uid = ?')->execute([$uid]);
-    // 購入との紐付けは消さずに、UIDだけ元に戻せない形に置き換える。
-    // 消すと「削除→作り直し」で1つの購入を何人でも使い回せてしまう（MAX_UIDS_PER_PURCHASE の抜け道）
-    $pdo?->prepare('UPDATE OR IGNORE purchase_claims SET uid = ? WHERE uid = ?')
-        ->execute(['deleted:' . substr(hash('sha256', $uid), 0, 32), $uid]);
+    // 購入の利用枠は残す。再試行で置換先が既にあっても、元のUIDは同じ取引内で必ず消す。
+    $deleted = 'deleted:' . substr(hash('sha256', $uid), 0, 32);
+    return $pdo->prepare('DELETE FROM entitlements WHERE uid = ?')->execute([$uid])
+        && $pdo->prepare('INSERT INTO purchase_claims (original_tx, uid)
+            SELECT original_tx, ? FROM purchase_claims WHERE uid = ?
+            ON CONFLICT (original_tx, uid) DO NOTHING')->execute([$deleted, $uid])
+        && $pdo->prepare('DELETE FROM purchase_claims WHERE uid = ?')->execute([$uid]);
 }

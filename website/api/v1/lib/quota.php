@@ -62,7 +62,7 @@ function ip_quota_consume(string $kind, ?PDO $locked = null): bool
 function quota_db(): ?PDO
 {
     static $pdo = null;
-    if (isset($GLOBALS['stellise_quota_pdo'])) {
+    if (array_key_exists('stellise_quota_pdo', $GLOBALS)) {
         return $GLOBALS['stellise_quota_pdo'];
     }
     if ($pdo instanceof PDO) {
@@ -75,7 +75,7 @@ function quota_db(): ?PDO
         quota_migrate($pdo);
         return $pdo;
     } catch (Throwable $e) {
-        $pdo = null; // 初期化が途中で失敗した接続を再利用しない
+        $pdo = null; // 初期化途中の接続を次の呼び出しで再利用しない
         error_log('Stellise quota DB: ' . get_class($e));
         return null;
     }
@@ -148,8 +148,7 @@ function quota_consume_locked(PDO $pdo, string $uid, string $kind, int $limit): 
     return true;
 }
 
-function quota_forget(string $uid): void
+function quota_forget(PDO $pdo, string $uid): bool
 {
-    $pdo = quota_db();
-    $pdo?->prepare('DELETE FROM usage WHERE uid = ?')->execute([$uid]);
+    return $pdo->prepare('DELETE FROM usage WHERE uid = ?')->execute([$uid]);
 }

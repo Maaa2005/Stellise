@@ -57,7 +57,7 @@ function api_health(ApiRequest $request): ApiResponse
         'firebase_project' => $config['firebase_project_id'] !== '',
         'service_account' => is_file($config['service_account_path']),
         'quota_db' => premium_db() !== null,
-        'apple_root' => is_file(__DIR__ . '/AppleRootCA-G3.pem'),
+        'apple_root' => apple_root_pem() !== null,
     ];
     $ok = !in_array(false, $checks, true);
     $token = $config['admin_token'];
@@ -513,10 +513,29 @@ function gemini_generate_tasks(string $model, array $prompt, int $timeout): ?arr
 
 function api_delete_account(ApiRequest $request, string $uid): ApiResponse
 {
-    if (!firebase_delete_user($uid)) {
+    $pdo = quota_db();
+    if ($pdo === null) {
+        return ApiResponse::error(503, 'Server Unavailable');
+    }
+    if (!firestore_delete_user_data($uid)) {
         return ApiResponse::error(500, 'Internal Error');
     }
-    quota_forget($uid);
-    premium_forget($uid);
+
+    // 3表をまとめて確定してから Auth を消す。途中で失敗しても同じ UID でやり直せる。
+    // 外部通信中は SQLite の書き込みロックを持たない。
+    try {
+        if (!$pdo->beginTransaction() || !quota_forget($pdo, $uid) || !premium_forget($pdo, $uid) || !$pdo->commit()) {
+            throw new RuntimeException('Account cleanup failed');
+        }
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
+        error_log('Stellise account cleanup: ' . get_class($e));
+        return ApiResponse::error(503, 'Server Unavailable');
+    }
+    if (!firebase_delete_auth_user($uid)) {
+        return ApiResponse::error(500, 'Internal Error');
+    }
     return ApiResponse::json(200, ['status' => 'deleted']);
 }
