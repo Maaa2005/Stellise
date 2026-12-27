@@ -360,7 +360,7 @@ final class SoundAnalyzer: NSObject, ObservableObject {
         }
     }
 
-    func stopAnalyzing() {
+    func stopAnalyzing(saveStats: Bool = true) {
         lifecycleID = UUID()
         isAnalyzing = false
         if let engine = audioEngine {
@@ -370,7 +370,7 @@ final class SoundAnalyzer: NSObject, ObservableObject {
         audioEngine = nil
         // 一晩の集計を「昨夜の分」として残す（設定のデバッグ欄で、取りこぼしがないかを見る）
         worker?.finish { stats in
-            guard stats.chunks > 0 else { return }
+            guard saveStats, stats.chunks > 0 else { return }
             stats.saveAsLastNight()
             debugLog("🎙 音の判定の集計: \(stats.chunks)区間 / 静か \(Int(stats.skippableRate * 100))% / 取りこぼし \(stats.missed)")
         }

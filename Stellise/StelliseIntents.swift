@@ -1,8 +1,7 @@
 import Foundation
 import AppIntents
 
-// ★ 修正1: saveURLプロパティを削除し、関数内で生成するように変更
-// これで変数の競合エラーが消えます
+/// アプリと Siri が同じファイルを更新するため、読み直しから書き込みまでをまとめて調整する。
 @MainActor
 struct SharedDataLoader: Sendable {
     private static let appGroupID = "group.com.stellise"
@@ -14,9 +13,31 @@ struct SharedDataLoader: Sendable {
     }
     
     static func loadUserData() -> UserData? {
-        // 関数内でURLを取得
-        guard let url = getSaveURL(), let data = try? Data(contentsOf: url) else { return nil }
-        return try? JSONDecoder().decode(UserData.self, from: data)
+        guard let url = getSaveURL() else { return nil }
+        return try? read(from: url)
+    }
+
+    static func read(from url: URL) throws -> UserData {
+        try JSONDecoder().decode(UserData.self, from: Data(contentsOf: url))
+    }
+
+    static func write(_ data: UserData, to url: URL) throws {
+        try JSONEncoder().encode(data).write(to: url, options: .atomic)
+    }
+
+    @discardableResult
+    static func withWriteAccess(to url: URL, options: NSFileCoordinator.WritingOptions = [],
+                                _ operation: (URL) throws -> Void) -> Bool {
+        var error: NSError?
+        var succeeded = false
+        NSFileCoordinator().coordinate(writingItemAt: url, options: options, error: &error) { file in
+            do {
+                try operation(file)
+                succeeded = true
+            } catch { debugLog("共有データを更新できませんでした") }
+        }
+        if error != nil { debugLog("共有データの書き込みを開始できませんでした") }
+        return succeeded
     }
     
     /// 今日のタスクがあるか（前日のタスクを読み上げたり完了にしたりしないため）
@@ -27,9 +48,26 @@ struct SharedDataLoader: Sendable {
         return data.lastScheduleDate == f.string(from: Date()) && !data.dailyTasks.isEmpty
     }
 
-    static func save(_ data: UserData) {
-        guard let url = getSaveURL() else { return }
-        try? JSONEncoder().encode(data).write(to: url, options: .atomic)
+    static func completeNextTask() -> IntentDialog {
+        var reply: IntentDialog = "データが見つかりません。"
+        guard let url = getSaveURL() else { return reply }
+        withWriteAccess(to: url) { file in
+            var data = try read(from: file)
+            guard hasTodaysTasks(data) else {
+                reply = "今日のタスクはまだありません。アプリで朝のタスクを作ってください。"
+                return
+            }
+            guard let index = data.dailyTasks.firstIndex(where: { !$0.isCompleted }) else {
+                reply = "完了するタスクはありません。"
+                return
+            }
+            let taskTitle = data.dailyTasks[index].title
+            data.dailyTasks[index].isCompleted = true
+            reply = "データの保存に失敗しました。"
+            try write(data, to: file)
+            reply = IntentDialog(stringLiteral: "\(taskTitle)を完了しました。次はどうしますか？")
+        }
+        return reply
     }
 }
 
@@ -73,23 +111,8 @@ struct CompleteTaskIntent: AppIntent {
     static var description = IntentDescription("現在のタスクを完了済みにします。")
 
     func perform() async throws -> some IntentResult {
-        guard var data = await SharedDataLoader.loadUserData() else {
-            return .result(dialog: "データが見つかりません。")
-        }
-        guard await SharedDataLoader.hasTodaysTasks(data) else {
-            return .result(dialog: "今日のタスクはまだありません。アプリで朝のタスクを作ってください。")
-        }
-        
-        if let index = data.dailyTasks.firstIndex(where: { !$0.isCompleted }) {
-            let taskTitle = data.dailyTasks[index].title
-            data.dailyTasks[index].isCompleted = true
-            
-            await SharedDataLoader.save(data)
-            
-            return .result(dialog: IntentDialog(stringLiteral: "\(taskTitle)を完了しました。次はどうしますか？"))
-        }
-        
-        return .result(dialog: "完了するタスクはありません。")
+        let reply = await SharedDataLoader.completeNextTask()
+        return .result(dialog: reply)
     }
 }
 
