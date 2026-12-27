@@ -350,69 +350,9 @@ struct NightView: View {
             VStack(alignment: .leading, spacing: 12) {
                 soundSectionHeader
 
-                HStack(spacing: 12) {
-                    // 再生 / 一時停止
-                    Button {
-                        appState.sleepSoundManager.togglePlay(timerDuration: selectedTimerDuration)
-                    } label: {
-                        Image(systemName: appState.sleepSoundManager.isPlaying ? "pause.fill" : "play.fill")
-                            .font(.headline)
-                            .foregroundStyle(Theme.Palette.nightWarmText.opacity(0.9))
-                            .frame(width: 44, height: 44)
-                            .background(Theme.Palette.nightWarmText.opacity(0.10))
-                            .clipShape(Circle())
-                    }
-                    .buttonStyle(PressSpringButtonStyle())
-
-                    // 音の種類
-                    Menu {
-                        ForEach(SleepSoundManager.SleepSound.allCases) { sound in
-                            Button(sound.rawValue) {
-                                appState.sleepSoundManager.selectedSound = sound
-                                // 選んだ音を次回も使う（以前は保存しておらず、起動のたびに焚き火に戻っていた）
-                                appState.userData.selectedSleepSound = sound.rawValue
-                                appState.save()
-                                if appState.sleepSoundManager.isPlaying {
-                                    appState.sleepSoundManager.playSound(timerDuration: selectedTimerDuration)
-                                }
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text(appState.sleepSoundManager.selectedSound.rawValue)
-                                .font(.caption)
-                            Image(systemName: "chevron.up.chevron.down")
-                                .font(.caption2)
-                        }
-                        .foregroundStyle(Theme.Palette.nightWarmText.opacity(0.88))
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                        .background(Theme.Palette.nightWarmText.opacity(0.08), in: Capsule())
-                    }
-
-                    Spacer(minLength: 0)
-
-                    // タイマー残り表示
-                    if let remaining = appState.sleepSoundManager.remainingTime {
-                        Text(formatRemaining(remaining))
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(Theme.Palette.nightWarmText.opacity(0.62))
-                    }
-
-                    // スリープタイマー
-                    Menu {
-                        Button("オフ") { selectedTimerDuration = nil }
-                        Button("15分") { selectedTimerDuration = 15 * 60 }
-                        Button("30分") { selectedTimerDuration = 30 * 60 }
-                        Button("1時間") { selectedTimerDuration = 60 * 60 }
-                    } label: {
-                        Image(systemName: "timer")
-                            .font(.headline)
-                            .foregroundStyle(Theme.Palette.nightWarmText.opacity(selectedTimerDuration == nil ? 0.34 : 0.78))
-                            .frame(width: 44, height: 44)
-                            .background(Theme.Palette.nightWarmText.opacity(selectedTimerDuration == nil ? 0.06 : 0.10))
-                            .clipShape(Circle())
-                    }
+                SleepSoundControls(manager: appState.sleepSoundManager, selectedTimerDuration: $selectedTimerDuration) { sound in
+                    appState.userData.selectedSleepSound = sound.rawValue
+                    appState.save()
                 }
             }
             .padding(20)
@@ -481,12 +421,6 @@ struct NightView: View {
         }
     }
 
-    private func formatRemaining(_ seconds: TimeInterval) -> String {
-        let m = Int(seconds) / 60
-        let s = Int(seconds) % 60
-        return String(format: "%d:%02d", m, s)
-    }
-
     // ==========================================
     // MARK: - 内部ロジック
     // ==========================================
@@ -498,5 +432,79 @@ struct NightView: View {
             Task { await appState.soundAnalyzer.startAnalyzing() }
             appState.smartAlarmTriggered = false
         }
+    }
+}
+
+/// 秒ごとの通知は環境音の操作欄だけで受け取る。背景やアラームのリングは更新しない。
+private struct SleepSoundControls: View {
+    @ObservedObject var manager: SleepSoundManager
+    @Binding var selectedTimerDuration: TimeInterval?
+    let saveSelection: (SleepSoundManager.SleepSound) -> Void
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Button {
+                manager.togglePlay(timerDuration: selectedTimerDuration)
+            } label: {
+                Image(systemName: manager.isPlaying ? "pause.fill" : "play.fill")
+                    .font(.headline)
+                    .foregroundStyle(Theme.Palette.nightWarmText.opacity(0.9))
+                    .frame(width: 44, height: 44)
+                    .background(Theme.Palette.nightWarmText.opacity(0.10))
+                    .clipShape(Circle())
+            }
+            .buttonStyle(PressSpringButtonStyle())
+
+            Menu {
+                ForEach(SleepSoundManager.SleepSound.allCases) { sound in
+                    Button(sound.rawValue) {
+                        manager.selectedSound = sound
+                        saveSelection(sound)
+                        if manager.isPlaying {
+                            manager.playSound(timerDuration: selectedTimerDuration)
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Text(manager.selectedSound.rawValue)
+                        .font(.caption)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.caption2)
+                }
+                .foregroundStyle(Theme.Palette.nightWarmText.opacity(0.88))
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(Theme.Palette.nightWarmText.opacity(0.08), in: Capsule())
+            }
+
+            Spacer(minLength: 0)
+
+            if let remaining = manager.remainingTime {
+                Text(formatRemaining(remaining))
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(Theme.Palette.nightWarmText.opacity(0.62))
+            }
+
+            Menu {
+                Button("オフ") { selectedTimerDuration = nil }
+                Button("15分") { selectedTimerDuration = 15 * 60 }
+                Button("30分") { selectedTimerDuration = 30 * 60 }
+                Button("1時間") { selectedTimerDuration = 60 * 60 }
+            } label: {
+                Image(systemName: "timer")
+                    .font(.headline)
+                    .foregroundStyle(Theme.Palette.nightWarmText.opacity(selectedTimerDuration == nil ? 0.34 : 0.78))
+                    .frame(width: 44, height: 44)
+                    .background(Theme.Palette.nightWarmText.opacity(selectedTimerDuration == nil ? 0.06 : 0.10))
+                    .clipShape(Circle())
+            }
+        }
+    }
+
+    private func formatRemaining(_ seconds: TimeInterval) -> String {
+        let m = Int(seconds) / 60
+        let s = Int(seconds) % 60
+        return String(format: "%d:%02d", m, s)
     }
 }
