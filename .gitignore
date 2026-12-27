@@ -17,6 +17,8 @@ DerivedData/
 *.pfx
 *.cer
 *.pem
+# Public Apple Root CA - G3 only. Keep other certificates and keys out.
+!/website/api/v1/lib/AppleRootCA-G3.pem
 *.key
 *.log
 *.xcuserstate
