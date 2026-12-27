@@ -477,11 +477,15 @@ struct NightView: View {
     // MARK: - 内部ロジック
     // ==========================================
     private func startSleepMonitoring() {
+        guard !appState.needsOnboarding else { return }
         if !appState.sensorManager.isDetecting {
             debugLog("🌙 NightView: 睡眠・音声センサー起動")
             appState.startNightSession() // 睡眠レポート用の集計を開始
             appState.sensorManager.startDetection(threshold: appState.movementThreshold)
-            Task { await appState.soundAnalyzer.startAnalyzing() }
+            Task {
+                guard !appState.needsOnboarding, appState.sensorManager.isDetecting else { return }
+                await appState.soundAnalyzer.startAnalyzing()
+            }
             appState.smartAlarmTriggered = false
         }
     }

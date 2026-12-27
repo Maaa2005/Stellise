@@ -148,8 +148,8 @@ function firestore_call(string $method, string $path, mixed $payload = null): ar
     return stellise_http_json($method, firestore_base() . $path, ['Authorization: Bearer ' . $token], $payload);
 }
 
-/** users/{uid}（とサブコレクション sleep_logs）と旧 usage/{uid}、Auth ユーザーを消す。 */
-function firebase_delete_user(string $uid): bool
+/** users/{uid}（とサブコレクション sleep_logs）と旧 usage/{uid} を消す。 */
+function firestore_delete_user_data(string $uid): bool
 {
     $projectId = stellise_config()['firebase_project_id'];
     $userPath = '/users/' . rawurlencode($uid);
@@ -161,13 +161,17 @@ function firebase_delete_user(string $uid): bool
     do {
         $query = '?pageSize=300&mask.fieldPaths=__name__' . ($pageToken !== '' ? '&pageToken=' . rawurlencode($pageToken) : '');
         $list = firestore_call('GET', $userPath . '/sleep_logs' . $query);
-        if ($list['status'] !== 200) {
+        if ($list['status'] !== 200 || !is_array($list['json']) || !is_array($list['json']['documents'] ?? [])
+            || !is_string($list['json']['nextPageToken'] ?? '')) {
             return false;
         }
         foreach ($list['json']['documents'] ?? [] as $doc) {
+            if (!is_string($doc['name'] ?? null) || $doc['name'] === '') {
+                return false;
+            }
             $names[] = $doc['name'];
         }
-        $pageToken = (string) ($list['json']['nextPageToken'] ?? '');
+        $pageToken = $list['json']['nextPageToken'] ?? '';
     } while ($pageToken !== '');
 
     $names[] = $prefix . $userPath;
@@ -175,11 +179,17 @@ function firebase_delete_user(string $uid): bool
     foreach (array_chunk($names, 450) as $chunk) {
         $writes = array_map(static fn (string $name): array => ['delete' => $name], $chunk);
         $commit = firestore_call('POST', ':commit', ['writes' => $writes]);
-        if ($commit['status'] !== 200) {
+        if ($commit['status'] !== 200 || !is_array($commit['json'])) {
             return false;
         }
     }
+    return true;
+}
 
+/** Firestore と SQLite の消去が済んだ後に限り、再試行に必要な認証ユーザーを消す。 */
+function firebase_delete_auth_user(string $uid): bool
+{
+    $projectId = stellise_config()['firebase_project_id'];
     $token = google_access_token();
     if ($token === null) {
         return false;
@@ -192,5 +202,6 @@ function firebase_delete_user(string $uid): bool
     );
     // 再試行時に Auth 側がすでに無いのは成功扱い
     $message = (string) ($auth['json']['error']['message'] ?? '');
-    return $auth['status'] === 200 || str_contains($message, 'USER_NOT_FOUND');
+    return ($auth['status'] === 200 && is_array($auth['json']))
+        || (in_array($auth['status'], [400, 404], true) && $message === 'USER_NOT_FOUND');
 }

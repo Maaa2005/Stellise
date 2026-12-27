@@ -16,8 +16,7 @@ struct SettingsView: View {
     @EnvironmentObject var subscriptionManager: SubscriptionManager
 
     @State private var isShowingRedeemSheet = false
-    @State private var showDeleteAlert = false
-    @State private var isDeletingAccount = false
+    @State private var deletionUID: String?
     @State private var deleteErrorMessage: String?
     @State private var alarmAuthState: AlarmManager.AuthorizationState = .notDetermined
     @State private var micPermission: AVAudioApplication.recordPermission = .undetermined
@@ -291,10 +290,14 @@ struct SettingsView: View {
                 // ※「ログアウト」は撤去: 本アプリは匿名アカウントのみでサインイン機能が無いため、
                 //   ログアウトは意味を持たず（データが孤立するだけ）誤解を招く。
                 Section(footer: Text("アカウントを削除すると、これまでの睡眠データや設定がすべて消去され、復元することはできません。")) {
-                    Button(isDeletingAccount ? "削除中…" : "アカウントを完全に削除", role: .destructive) {
-                        showDeleteAlert = true
+                    Button(appState.isDeletingAccount ? "削除中…" : "アカウントを完全に削除", role: .destructive) {
+                        guard let uid = Auth.auth().currentUser?.uid, !uid.isEmpty else {
+                            deleteErrorMessage = "アカウントを確認できません。しばらくしてからもう一度お試しください。"
+                            return
+                        }
+                        deletionUID = uid
                     }
-                    .disabled(isDeletingAccount)
+                    .disabled(appState.isDeletingAccount)
                 }
             }
             .listStyle(.insetGrouped)
@@ -305,12 +308,15 @@ struct SettingsView: View {
                 micPermission = AVAudioApplication.shared.recordPermission
                 calendarStatus = EKEventStore.authorizationStatus(for: .event)
             } // プロモコード入力シート
-            .alert("本当に削除しますか？", isPresented: $showDeleteAlert) {
+            .alert("本当に削除しますか？", isPresented: Binding(
+                get: { deletionUID != nil },
+                set: { if !$0 { deletionUID = nil } }
+            ), presenting: deletionUID) { uid in
                 Button("キャンセル", role: .cancel) { }
                 Button("削除する", role: .destructive) {
-                    deleteAccount()
+                    deleteAccount(for: uid)
                 }
-            } message: {
+            } message: { _ in
                 Text("この操作は取り消せません。\n※サブスクリプションをご利用中の場合は、別途App Storeの設定から解約が必要です。")
             }
             .alert("アカウントを削除できませんでした", isPresented: Binding(
@@ -536,20 +542,12 @@ struct SettingsView: View {
             .padding(.top, 4)
         }
 
-    private func deleteAccount() {
+    private func deleteAccount(for uid: String) {
         Task {
-            isDeletingAccount = true
-            defer { isDeletingAccount = false }
             do {
-                try await appState.deleteRemoteAccount()
-                try? Auth.auth().signOut()
-                appState.resetAllUserData()
-                appState.needsOnboarding = true
-                // 本アプリは匿名認証専用のため、削除後は別UIDで作り直す。
-                _ = try? await Auth.auth().signInAnonymously()
+                try await appState.deleteAccount(for: uid)
             } catch {
-                deleteErrorMessage = "サーバ側のデータを削除できなかったため、端末内データは残しています。"
-                debugLog("❌ アカウント削除エラー: \(error.localizedDescription)")
+                deleteErrorMessage = "端末内データは残しています。もう一度お試しください。"
             }
         }
     }
