@@ -33,7 +33,10 @@ struct CalendarLinkView: View {
                         }
                         .onboardingCard()
 
-                        Button { isAgreed.toggle() } label: {
+                        Button {
+                            isAgreed.toggle()
+                            if !isAgreed { appState.withdrawOnboardingConsent() }
+                        } label: {
                             HStack(alignment: .top, spacing: 12) {
                                 Image(systemName: isAgreed ? "checkmark.square.fill" : "square")
                                     .font(.title2)
@@ -48,6 +51,7 @@ struct CalendarLinkView: View {
                             }
                         }
                         .buttonStyle(.plain)
+                        .disabled(isRequestingAccess)
                         .onboardingCard()
 
                         HStack(spacing: 20) {
@@ -59,16 +63,14 @@ struct CalendarLinkView: View {
 
                         VStack(spacing: 14) {
                             Button {
-                                guard !isRequestingAccess else { return }
+                                guard isAgreed, !isRequestingAccess else { return }
                                 isRequestingAccess = true
                                 Task {
-                                    let granted = await appState.calendarManager.requestAccess()
-                                    await MainActor.run {
-                                        appState.userData.calendarLinked = granted
-                                        appState.save()
-                                        isRequestingAccess = false
-                                        navigateNext = true
-                                    }
+                                    let completed = await appState.requestCalendarLink()
+                                    isRequestingAccess = false
+                                    guard completed, isAgreed, appState.needsOnboarding else { return }
+                                    appState.userData.hasConsented = true
+                                    navigateNext = true
                                 }
                             } label: {
                                 OnboardingPrimaryLabel(
@@ -81,8 +83,9 @@ struct CalendarLinkView: View {
                             .disabled(!isAgreed || isRequestingAccess)
 
                             Button {
-                                appState.userData.calendarLinked = false
-                                appState.save()
+                                guard isAgreed, !isRequestingAccess else { return }
+                                appState.unlinkCalendar()
+                                appState.userData.hasConsented = true
                                 navigateNext = true
                             } label: {
                                 Text("今は連携しない")

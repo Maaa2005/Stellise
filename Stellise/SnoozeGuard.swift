@@ -23,6 +23,12 @@ final class SnoozeGuard: ObservableObject {
 
     @Published private(set) var plan: SnoozeGuardPlan?
     private let storageKey = "snoozeGuardPlan"
+    private var candidates: [Date] = []
+    private var reservations: Task<Void, Never>?
+
+    func waitForReservations() async {
+        await reservations?.value
+    }
 
     private init() {
         if let data = UserDefaults.standard.data(forKey: storageKey) {
@@ -34,23 +40,38 @@ final class SnoozeGuard: ObservableObject {
 
     /// この停止から二度寝防止を始めるべきか（続きの1回や、早起きの確認後の本アラームなら false）
     func shouldStart(alarmKey: String) -> Bool {
-        SnoozeGuardPlan.shouldStart(current: plan, alarmKey: alarmKey, now: Date())
+        candidates.isEmpty && SnoozeGuardPlan.shouldStart(current: plan, alarmKey: alarmKey, now: Date())
     }
 
     /// 朝のアラームを止めた直後に呼ぶ。通信は一切待たない。
     /// 予約が終わるまで待つので、ロック画面から裏で動いたときも途中で止められない
     func begin(alarmKey: String, departure: Date?, fromLockScreen: Bool) async {
         let now = Date()
-        guard SnoozeGuardPlan.shouldStart(current: plan, alarmKey: alarmKey, now: now) else { return }
-        let newPlan = SnoozeGuardPlan(startedAt: now, alarmKey: alarmKey,
+        guard candidates.isEmpty,
+              SnoozeGuardPlan.shouldStart(current: plan, alarmKey: alarmKey, now: now) else { return }
+        var newPlan = SnoozeGuardPlan(startedAt: now, alarmKey: alarmKey,
                                       departure: departure, needsMorningSetup: fromLockScreen)
+        candidates = newPlan.takeCandidates()
+        // 0件でも停止と朝の準備待ちは保存する。予告には予約が確定した分だけを載せる。
         plan = newPlan
         save()
         cancelAlarms(from: 0)
 
-        for (index, date) in newPlan.rings.enumerated() {
-            // 予約している間に、確認が済んだり出発時刻で減ったりしたら、残りは予約しない
-            guard isPlanned(index, startedAt: now) else { break }
+        // 同じ固定番号を再利用する前に、取り消した旧予約の完了と後始末を待つ。
+        let previous = reservations
+        previous?.cancel()
+        let task = Task { @MainActor in
+            await previous?.value
+            guard !Task.isCancelled else { return }
+            await reserveCandidates()
+        }
+        reservations = task
+        await task.value
+    }
+
+    private func reserveCandidates() async {
+        for (index, date) in candidates.enumerated() {
+            guard !Task.isCancelled, candidates.contains(date) else { break }
             do {
                 let alert = AlarmPresentation.Alert(title: "起きていますか？アプリを開いて確認すると止まります")
                 let attributes = AlarmAttributes<StelliSeAlarmMetadata>(
@@ -59,27 +80,37 @@ final class SnoozeGuard: ObservableObject {
                     id: Self.alarmIDs[index],
                     configuration: AlarmManager.AlarmConfiguration<StelliSeAlarmMetadata>.alarm(
                         schedule: .fixed(date), attributes: attributes))
-                if !isPlanned(index, startedAt: now) { cancelAlarms(from: index) }
+                guard !Task.isCancelled, candidates.contains(date) else {
+                    cancelAlarms(from: index)
+                    break
+                }
+                plan?.confirmRing(at: date)
+                save()
             } catch {
                 debugLog("❌ 二度寝防止: \(index + 1)回目の予約に失敗: \(error.localizedDescription)")
             }
         }
-        debugLog("🛡️ 二度寝防止: \(newPlan.rings.count)回分を予約")
+        guard !Task.isCancelled else { return }
+        candidates = []
+        debugLog("🛡️ 二度寝防止: \(plan?.rings.count ?? 0)回分を予約")
     }
 
     /// 出発時刻が分かった・早まったときに、それより後の分を取り消す
     func trim(after departure: Date) {
-        guard var current = plan, current.isActive(at: Date()) else { return }
-        let before = current.rings.count
+        guard var current = plan, departure > current.startedAt,
+              current.isActive(at: Date()) || !candidates.isEmpty,
+              let firstRemoved = Self.alarmIDs.indices.first(where: { current.slotDate($0) > departure }) else { return }
+        candidates.removeAll { $0 > departure }
         current.trim(after: departure)
-        guard current.rings.count != before else { return }
         plan = current
         save()
-        cancelAlarms(from: current.rings.count)
+        cancelAlarms(from: firstRemoved)
     }
 
     /// 起きたと確認できた、または「今日はもう鳴らさない」を選んだ
     func finish() {
+        reservations?.cancel()
+        candidates = []
         plan?.finish(at: Date())
         save()
         cancelAlarms(from: 0)
@@ -101,14 +132,11 @@ final class SnoozeGuard: ObservableObject {
 
     /// アカウント削除のとき
     func reset() {
+        reservations?.cancel()
+        candidates = []
         plan = nil
         UserDefaults.standard.removeObject(forKey: storageKey)
         cancelAlarms(from: 0)
-    }
-
-    private func isPlanned(_ index: Int, startedAt: Date) -> Bool {
-        guard let plan, plan.startedAt == startedAt, plan.finishedAt == nil else { return false }
-        return index < plan.rings.count
     }
 
     private func cancelAlarms(from start: Int) {
@@ -137,10 +165,10 @@ struct StopMorningAlarmIntent: LiveActivityIntent {
     @MainActor
     func perform() async throws -> some IntentResult {
         try? AlarmManager.shared.stop(id: AppState.morningAlarmID)
-        let data = SharedDataLoader.loadUserData()
+        guard let data = SharedDataLoader.loadUserData(), data.hasConsented else { return .result() }
         await SnoozeGuard.shared.begin(
-            alarmKey: data?.alarmKey ?? "",
-            departure: data.flatMap { AppState.localDeparture(in: $0, calendar: CalendarManager()) },
+            alarmKey: data.alarmKey,
+            departure: AppState.localDeparture(in: data, calendar: CalendarManager()),
             fromLockScreen: true)
         return .result()
     }

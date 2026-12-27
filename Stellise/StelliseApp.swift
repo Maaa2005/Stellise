@@ -1,7 +1,6 @@
 import SwiftUI
 import Combine
 import FirebaseCore
-import FirebaseAuth
 import AlarmKit
 
 class AppDelegate: NSObject, UIApplicationDelegate {
@@ -9,17 +8,6 @@ class AppDelegate: NSObject, UIApplicationDelegate {
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey : Any]? = nil) -> Bool {
         FirebaseApp.configure()
 
-        // 匿名サインイン: サーバAPIのBearer認証（Pro判定・3朝無料もUIDごと）と
-        // アカウント削除を機能させるために必須（サインインUIは持たない）
-        if Auth.auth().currentUser == nil {
-            Auth.auth().signInAnonymously { result, error in
-                if let error = error {
-                    debugLog("❌ 匿名サインイン失敗: \(error.localizedDescription)")
-                } else if let uid = result?.user.uid {
-                    debugLog("✅ 匿名サインイン成功: \(uid)")
-                }
-            }
-        }
         return true
     }
 }
@@ -125,7 +113,11 @@ struct StelliseApp: App {
             }
             
             // --- ライフサイクル管理 ---
+            .onChange(of: appState.consentSession, initial: true) { _, _ in
+                subscriptionManager.consentChanged(appState)
+            }
             .onChange(of: appState.selectedTab) { oldTab, newTab in
+                guard appState.canUseApp else { return }
                 if newTab == 1 {
                     // 夜へ: アラーム待機モード。タスク自動生成はしない（アラーム発火 or 手動生成）。
                     Task {
@@ -134,6 +126,7 @@ struct StelliseApp: App {
                             await appState.resetNightlyState()
                         }
                         // センサー開始
+                        guard appState.canUseApp else { return }
                         appState.sensorManager.startDetection(threshold: appState.movementThreshold)
                     }
                 } else {
@@ -152,7 +145,10 @@ struct StelliseApp: App {
             }
             .onChange(of: scenePhase) { oldPhase, newPhase in
                 if newPhase == .active {
+                    // 権限ダイアログや規約ページを閉じたときも .active になる。
+                    guard appState.canUseApp, let session = appState.consentSession else { return }
                     appState.reloadSharedUserData()
+                    guard appState.consentSession == session else { return }
                     currentHour = Calendar.current.component(.hour, from: Date())
                     checkTimeAndSwitchTab()
                     handlePendingAlarmKitAlarm()
@@ -162,8 +158,11 @@ struct StelliseApp: App {
                     // 夜の「明日の作戦」は予定が変わるので、開くたびに作り直す
                     appState.scheduleBedtimeReminder()
                     Task {
+                        guard appState.consentSession == session else { return }
                         await appState.fetchWeatherForCurrentLocation()
+                        guard appState.consentSession == session else { return }
                         await subscriptionManager.updateStatus()
+                        guard appState.consentSession == session else { return }
                         await EventTracker.shared.flush()
                     }
                 }
@@ -205,11 +204,12 @@ struct StelliseApp: App {
         do {
             let alarms = try AlarmManager.shared.alarms
             // 朝アラーム または スヌーズガードアラームが鳴動中なら画面を立ち上げる
-            let triggerIDs = Set(SnoozeGuard.alarmIDs + [AppState.morningAlarmID])
-            if alarms.first(where: { triggerIDs.contains($0.id) && $0.state == .alerting }) != nil {
+            let ringing = Set(alarms.filter { $0.state == .alerting }.map(\.id))
+            let morning = ringing.contains(AppState.morningAlarmID)
+            if morning || !ringing.isDisjoint(with: SnoozeGuard.alarmIDs) {
                 appState.isAlarmFinished = false
                 appState.isAlarmRinging = true
-                appState.startAlarmEffects()
+                appState.startAlarmEffects(isSnooze: !morning)
             }
         } catch {
             debugLog("⚠️ AlarmKit: アラーム状態の確認に失敗: \(error.localizedDescription)")
@@ -219,7 +219,7 @@ struct StelliseApp: App {
     // 時間帯による自動タブ切り替え
     private func checkTimeAndSwitchTab() {
         // アラーム中やオンボーディング中は勝手に切り替えない
-        if appState.isAlarmRinging || appState.needsOnboarding { return }
+        if appState.isAlarmRinging || !appState.canUseApp { return }
         // 二度寝防止の間は、何時に起きる人でも確認できるように朝画面にする
         if SnoozeGuard.shared.isActive {
             if appState.selectedTab != 0 { appState.selectedTab = 0 }

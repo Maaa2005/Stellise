@@ -31,6 +31,7 @@ struct PremiumIntroView: View {
             .scrollBounceBehavior(.basedOnSize)
         }
         .onAppear {
+            guard appState.hasConsent else { return }
             EventTracker.shared.track(context == .trialEnded ? .trialEndOfferShown : .paywallViewed)
         }
     }
@@ -203,12 +204,9 @@ struct PremiumIntroView: View {
         return "月額 \(product.displayPrice)"
     }
 
-    /// 年額を12で割った金額（端数は切り捨て。例: 3,000円 → 250円）
+    /// 通貨ごとの小数桁数・丸め・記号は請求額と同じストアの書式に任せる。
     private func monthlyEquivalent(_ product: Product) -> String {
-        var perMonth = product.price / 12
-        var rounded = Decimal()
-        NSDecimalRound(&rounded, &perMonth, 0, .down)
-        return rounded.formatted(product.priceFormatStyle.precision(.fractionLength(0)))
+        (product.price / 12).formatted(product.priceFormatStyle)
     }
 
     /// 「月額×12」と比べた年額プランの割引率（例: "（22%お得）"）

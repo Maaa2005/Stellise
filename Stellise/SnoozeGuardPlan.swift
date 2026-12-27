@@ -29,6 +29,23 @@ nonisolated struct SnoozeGuardPlan: Codable, Equatable, Sendable {
         if let departure { trim(after: departure) }
     }
 
+    /// 予約候補と、OS が受け付けて実際に予告できる時刻を分ける。
+    mutating func takeCandidates() -> [Date] {
+        defer { rings = [] }
+        return rings
+    }
+
+    mutating func confirmRing(at date: Date) {
+        guard finishedAt == nil, !rings.contains(date) else { return }
+        rings.append(date)
+        rings.sort()
+    }
+
+    /// 途中の予約に失敗しても、時計の時刻と AlarmKit の番号の対応は変わらない。
+    func slotDate(_ index: Int) -> Date {
+        startedAt.addingTimeInterval(Double(index + 1) * Self.interval)
+    }
+
     /// 家を出る時刻より後の分を外す。外出先で鳴らさないため。
     /// 止めた時点で過ぎている出発時刻は、今回のものではない（昼寝など）ので使わない
     mutating func trim(after departure: Date) {

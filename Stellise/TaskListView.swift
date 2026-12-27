@@ -65,7 +65,13 @@ struct TaskListView: View {
         }
         .onAppear { syncOrder() }
         .onChange(of: appState.dailyTasks) { _, _ in
-            guard draggingTaskID == nil else { return }
+            if draggingTaskID != nil {
+                // ドラッグ中の連携解除・再生成で古い予定の行を戻さない。
+                guard !canCommitOrder else { return }
+                draggingTaskID = nil
+                dragStartOrder = []
+                dragOffsetY = 0
+            }
             syncOrder()
         }
     }
@@ -116,7 +122,13 @@ struct TaskListView: View {
         )
     }
 
+    private var canCommitOrder: Bool {
+        let current = appState.dailyTasks.filter { !$0.isCompleted }.map(\.id)
+        return Set(current) == Set(orderedTasks.map(\.id))
+    }
+
     private func commitOrder() {
+        guard canCommitOrder else { syncOrder(); return }
         var reordered = orderedTasks
         reordered.append(contentsOf: appState.dailyTasks.filter { $0.isCompleted })
         appState.dailyTasks = reordered

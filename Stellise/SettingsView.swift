@@ -17,6 +17,7 @@ struct SettingsView: View {
     @State private var deleteErrorMessage: String?
     @State private var alarmAuthState: AlarmManager.AuthorizationState = .notDetermined
     @State private var micPermission: AVAudioApplication.recordPermission = .undetermined
+    @Environment(\.scenePhase) private var scenePhase
     @State private var calendarStatus: EKAuthorizationStatus = .notDetermined
     
     var body: some View {
@@ -182,16 +183,28 @@ struct SettingsView: View {
                         }
                     }
 
-                    permissionRow(
-                        icon: "calendar",
-                        title: "カレンダー",
-                        statusText: calendarStatusText,
-                        color: calendarStatusColor,
-                        state: calendarPermState
-                    ) {
-                        Task {
-                            _ = await appState.calendarManager.requestAccess()
-                            calendarStatus = EKEventStore.authorizationStatus(for: .event)
+                    if calendarStatus == .fullAccess {
+                        // iOS の許可が残っていても、アプリで明示的に連携するまでは使わない。
+                        Toggle("カレンダー連携", isOn: Binding(
+                            get: { appState.userData.calendarLinked },
+                            set: { linked in
+                                if linked { appState.linkAuthorizedCalendar() }
+                                else { appState.unlinkCalendar() }
+                            }
+                        ))
+                        .tint(.appAccent)
+                    } else {
+                        permissionRow(
+                            icon: "calendar",
+                            title: "カレンダー",
+                            statusText: calendarStatusText,
+                            color: calendarStatusColor,
+                            state: calendarPermState
+                        ) {
+                            Task {
+                                await appState.requestCalendarLink()
+                                calendarStatus = EKEventStore.authorizationStatus(for: .event)
+                            }
                         }
                     }
                 }
@@ -278,6 +291,9 @@ struct SettingsView: View {
                 micPermission = AVAudioApplication.shared.recordPermission
                 calendarStatus = EKEventStore.authorizationStatus(for: .event)
             } // プロモコード入力シート
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active { calendarStatus = EKEventStore.authorizationStatus(for: .event) }
+            }
             .alert("本当に削除しますか？", isPresented: $showDeleteAlert) {
                 Button("キャンセル", role: .cancel) { }
                 Button("削除する", role: .destructive) {
@@ -517,9 +533,7 @@ struct SettingsView: View {
                 try await appState.deleteRemoteAccount()
                 try? Auth.auth().signOut()
                 appState.resetAllUserData()
-                appState.needsOnboarding = true
-                // 本アプリは匿名認証専用のため、削除後は別UIDで作り直す。
-                _ = try? await Auth.auth().signInAnonymously()
+                // 匿名アカウントを作り直すのは、次に利用に同意したとき。
             } catch {
                 deleteErrorMessage = "サーバ側のデータを削除できなかったため、端末内データは残しています。"
                 debugLog("❌ アカウント削除エラー: \(error.localizedDescription)")

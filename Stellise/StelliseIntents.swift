@@ -15,8 +15,12 @@ struct SharedDataLoader: Sendable {
     
     static func loadUserData() -> UserData? {
         // 関数内でURLを取得
-        guard let url = getSaveURL(), let data = try? Data(contentsOf: url) else { return nil }
-        return try? JSONDecoder().decode(UserData.self, from: data)
+        guard let url = getSaveURL(), let data = try? Data(contentsOf: url),
+              var user = try? JSONDecoder().decode(UserData.self, from: data), user.hasConsented else { return nil }
+        if user.calendarLinked && !CalendarManager().hasFullAccess {
+            user.clearCalendarPlan()
+        }
+        return user
     }
     
     static func save(_ data: UserData) {
@@ -30,9 +34,9 @@ struct ReadTasksIntent: AppIntent {
     static var title: LocalizedStringResource = "今日のタスクを読み上げ"
     static var description = IntentDescription("Stelliseの今日のタスクを確認します。")
 
+    @MainActor
     func perform() async throws -> some IntentResult {
-        // static メソッドを直接呼ぶ
-        if let data = await SharedDataLoader.loadUserData() {
+        if let data = SharedDataLoader.loadUserData() {
             if let nextTask = data.dailyTasks.first(where: { !$0.isCompleted }) {
                 let timeText = formatTime(nextTask.time)
                 let dialogString = "次のタスクは、\(timeText)、\(nextTask.title)、です。"
@@ -61,12 +65,13 @@ struct CompleteTaskIntent: AppIntent {
     static var title: LocalizedStringResource = "現在のタスクを完了"
     static var description = IntentDescription("現在のタスクを完了済みにします。")
 
+    @MainActor
     func perform() async throws -> some IntentResult {
-        // 二度寝防止の間は、布団の中から声だけで完了にできないようにする
-        if await SnoozeGuard.shared.isActive {
+        // 連携解除や削除をまたいで古い設定を上書きしないよう、読み書きの間は中断しない。
+        if SnoozeGuard.shared.isActive {
             return .result(dialog: "先にアプリを開いて、起きたことを確認してください。")
         }
-        guard var data = await SharedDataLoader.loadUserData() else {
+        guard var data = SharedDataLoader.loadUserData() else {
             return .result(dialog: "データが見つかりません。")
         }
         
@@ -74,7 +79,7 @@ struct CompleteTaskIntent: AppIntent {
             let taskTitle = data.dailyTasks[index].title
             data.dailyTasks[index].isCompleted = true
             
-            await SharedDataLoader.save(data)
+            SharedDataLoader.save(data)
             
             return .result(dialog: IntentDialog(stringLiteral: "\(taskTitle)を完了しました。次はどうしますか？"))
         }

@@ -53,6 +53,7 @@ class SubscriptionManager: ObservableObject {
 
     private static let trialEndOfferShownKey = "trialEndOfferShown"
     private var serverPremium = false
+    private weak var appState: AppState?
     private var authListener: AuthStateDidChangeListenerHandle?
     
     // バックグラウンドでの課金状態監視用タスク
@@ -61,15 +62,39 @@ class SubscriptionManager: ObservableObject {
     init() {
         // ★ 審査通過の絶対条件: アプリ起動時からバックグラウンドでトランザクションを監視する
         updateListenerTask = listenForTransactions()
-        
-        Task {
-            await loadProducts()
-            await updateStatus()
+    }
+
+    // StoreKit の監視は起動時から続け、匿名認証・サーバー同期は同意後にだけ開始する。
+    func consentChanged(_ state: AppState) {
+        appState = state
+        if let authListener { Auth.auth().removeStateDidChangeListener(authListener) }
+        authListener = nil
+        guard let session = state.consentSession else {
+            serverPremium = false
+            serverSource = nil
+            lastServerSync = nil
+            trialEndsAt = nil
+            showTrialEndedOffer = false
+            isPremium = isPurchased || isDebugModeEnabled
+            return
         }
-        // 初回起動は匿名サインインが終わる前に updateStatus が走るので、サインイン後にもう一度同期する
         authListener = Auth.auth().addStateDidChangeListener { [weak self] _, user in
             guard user != nil else { return }
-            Task { await self?.updateStatus() }
+            Task { @MainActor in
+                guard let self, self.appState?.consentSession == session else { return }
+                await self.updateStatus()
+            }
+        }
+        if Auth.auth().currentUser == nil {
+            Auth.auth().signInAnonymously { _, error in
+                if error != nil { debugLog("匿名サインイン失敗") }
+            }
+        }
+        Task {
+            guard state.consentSession == session else { return }
+            await loadProducts()
+            guard state.consentSession == session else { return }
+            await updateStatus()
         }
     }
     
@@ -117,6 +142,7 @@ class SubscriptionManager: ObservableObject {
     
     /// ユーザーが購入ボタンを押した時の処理
     func purchase(_ product: Product) async {
+        let session = appState?.consentSession
         do {
             let result = try await product.purchase()
             switch result {
@@ -124,7 +150,7 @@ class SubscriptionManager: ObservableObject {
                 let transaction = try checkVerified(verification)
                 await transaction.finish()
                 await updateStatus()
-                EventTracker.shared.track(.purchased)
+                if let session, appState?.consentSession == session { EventTracker.shared.track(.purchased) }
                 
             case .userCancelled, .pending:
                 debugLog("購入がキャンセルされたか、保留中です")
@@ -143,6 +169,7 @@ class SubscriptionManager: ObservableObject {
     
     /// 現在プレミアムプランが有効かどうかを確認する
     func updateStatus() async {
+        guard let session = appState?.consentSession else { return }
         var purchased = false
         var signedTransactions: [String] = []
 
@@ -159,11 +186,13 @@ class SubscriptionManager: ObservableObject {
                 debugLog("❌ 無効なトランザクションをスキップしました")
             }
         }
+        guard appState?.consentSession == session else { return }
         self.isPurchased = purchased
 
         // 2. サーバーと同期する（購入の検証と、3朝無料の残り）。
         //    以前はアプリが Firestore の isPremium を直接書いていたが、改造で Pro になれたので廃止した。
-        await syncWithServer(signedTransactions: signedTransactions)
+        await syncWithServer(signedTransactions: signedTransactions, session: session)
+        guard appState?.consentSession == session else { return }
 
         if isDebugModeEnabled {
             debugLog("🔧 Debug Mode: 画面上の Pro 機能を強制的にONにします（サーバー機能は3朝無料かサンドボックス購入で確認する）")
@@ -179,15 +208,18 @@ class SubscriptionManager: ObservableObject {
         let trial_ends_at: String?
     }
 
-    private func syncWithServer(signedTransactions: [String]) async {
-        guard Auth.auth().currentUser != nil,
+    private func syncWithServer(signedTransactions: [String], session: UUID) async {
+        guard appState?.consentSession == session,
+              let uid = Auth.auth().currentUser?.uid,
               var request = await StelliseAPI.authorizedRequest(path: "/sync_entitlement", method: "POST"),
+              appState?.consentSession == session, Auth.auth().currentUser?.uid == uid,
               let body = try? JSONEncoder().encode(["signed_transactions": signedTransactions]) else { return }
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = body
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
-            guard (response as? HTTPURLResponse)?.statusCode == 200 else { return }
+            guard appState?.consentSession == session, Auth.auth().currentUser?.uid == uid,
+                  (response as? HTTPURLResponse)?.statusCode == 200 else { return }
             let result = try JSONDecoder().decode(EntitlementResponse.self, from: data)
             serverPremium = result.premium
             serverSource = result.source

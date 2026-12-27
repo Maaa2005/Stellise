@@ -7,7 +7,15 @@ set -euo pipefail
 TOKEN_FILE="${STELLISE_ADMIN_TOKEN_FILE:-$HOME/.config/stellise/admin_token}"
 DAYS="${1:-30}"
 [ -r "$TOKEN_FILE" ] || { echo "合言葉のファイルがありません: $TOKEN_FILE" >&2; exit 1; }
-STATS_JSON="$(curl -sf -m 20 -H "X-Admin-Token: $(cat "$TOKEN_FILE")" "https://stellise-app.com/api/v1/stats?days=${DAYS}")" \
+# 合言葉は引数・環境変数・トレースに出さず、ヘッダー1行を標準入力から渡す。
+STATS_JSON="$(
+  set +x +a
+  unset token
+  token=$(<"$TOKEN_FILE") || exit 1
+  [[ -n "$token" && "$token" != *$'\r'* && "$token" != *$'\n'* ]] || exit 1
+  builtin printf 'X-Admin-Token: %s\n' "$token" |
+    curl -q -sf -m 20 -H @- "https://stellise-app.com/api/v1/stats?days=${DAYS}"
+)" \
   || { echo "取得できませんでした（合言葉がサーバーと一致しているか確認）" >&2; exit 1; }
 STATS_JSON="$STATS_JSON" python3 -I - <<'PY'
 import json, os

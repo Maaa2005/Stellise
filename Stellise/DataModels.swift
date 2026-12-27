@@ -34,6 +34,8 @@ struct UserData: Codable, Sendable {
     var isAlarmActive: Bool = true
     
     var travelMode: String = "transit"
+    // 旧版は同意画面より前にも同じファイルを保存していた。ファイルの有無は同意の証拠にならない。
+    var hasConsented: Bool = false
     var calendarLinked: Bool = false
     var isSmartAlarmEnabled: Bool = true
     var selectedSleepSound: String = "焚き火"
@@ -54,13 +56,21 @@ struct UserData: Codable, Sendable {
         case bedFirmness, movementThreshold, homeAddress, lastScheduleDate
         case masterTasks, dailyTasks
         case alarmHour, alarmMinute, isAlarmActive
-        case travelMode, calendarLinked, isSmartAlarmEnabled, selectedSleepSound, feedbackHistory
+        case travelMode, hasConsented, calendarLinked, isSmartAlarmEnabled, selectedSleepSound, feedbackHistory
         case lastReviewRequestDate
         case isBedtimeReminderEnabled
         case sleepReports, sleepSessionStart, nightlySnoreCount, nightlyMovementCount
     }
 
     init() {}
+
+    /// 出発時刻だけでなく、AI の並び・時刻・評価した題名にも予定が反映されている場合がある。
+    mutating func clearCalendarPlan() {
+        calendarLinked = false
+        dailyTasks.removeAll { $0.source != "manual" }
+        if dailyTasks.isEmpty { lastScheduleDate = "" }
+        feedbackHistory = feedbackHistory.filter { masterTasks.contains($0.taskTitle) }
+    }
 
     // 単純なCodable自動合成だとキー欠落時にデコード全体が失敗してしまう（＝旧バージョンのJSONに
     // isBedtimeReminderEnabledが無いだけで保存データが丸ごと初期化される）ため、
@@ -77,7 +87,8 @@ struct UserData: Codable, Sendable {
         self.alarmMinute = (try? container.decodeIfPresent(Int.self, forKey: .alarmMinute)) ?? 45
         self.isAlarmActive = (try? container.decodeIfPresent(Bool.self, forKey: .isAlarmActive)) ?? true
         self.travelMode = (try? container.decodeIfPresent(String.self, forKey: .travelMode)) ?? "transit"
-        self.calendarLinked = (try? container.decodeIfPresent(Bool.self, forKey: .calendarLinked)) ?? false
+        self.hasConsented = (try? container.decode(Bool.self, forKey: .hasConsented)) ?? false
+        self.calendarLinked = hasConsented && ((try? container.decode(Bool.self, forKey: .calendarLinked)) ?? false)
         self.isSmartAlarmEnabled = (try? container.decodeIfPresent(Bool.self, forKey: .isSmartAlarmEnabled)) ?? true
         self.selectedSleepSound = (try? container.decodeIfPresent(String.self, forKey: .selectedSleepSound)) ?? "焚き火"
         self.feedbackHistory = (try? container.decodeIfPresent([TaskFeedback].self, forKey: .feedbackHistory)) ?? []
@@ -101,6 +112,7 @@ struct UserData: Codable, Sendable {
         try container.encode(alarmMinute, forKey: .alarmMinute)
         try container.encode(isAlarmActive, forKey: .isAlarmActive)
         try container.encode(travelMode, forKey: .travelMode)
+        try container.encode(hasConsented, forKey: .hasConsented)
         try container.encode(calendarLinked, forKey: .calendarLinked)
         try container.encode(isSmartAlarmEnabled, forKey: .isSmartAlarmEnabled)
         try container.encode(selectedSleepSound, forKey: .selectedSleepSound)

@@ -446,11 +446,30 @@ function gemini_generate_tasks(string $model, string $prompt, int $timeout): ?ar
 
 function api_delete_account(ApiRequest $request, string $uid): ApiResponse
 {
+    // DB が使えないときは、再試行に必要な認証ユーザーを先に消さない。
+    $pdo = premium_db();
+    if ($pdo === null) {
+        return ApiResponse::error(503, 'Server Unavailable');
+    }
     if (!firebase_delete_user($uid)) {
         return ApiResponse::error(500, 'Internal Error');
     }
-    quota_forget($uid);
-    premium_forget($uid);
-    events_forget($uid);
-    return ApiResponse::json(200, ['status' => 'deleted']);
+
+    // 外部通信中は SQLite をロックせず、同じ接続の3種類の削除はまとめて確定する。
+    try {
+        if (!$pdo->beginTransaction()) {
+            return ApiResponse::error(503, 'Server Unavailable');
+        }
+        quota_forget($uid);
+        premium_forget($uid);
+        if (events_forget($uid) && $pdo->commit()) {
+            return ApiResponse::json(200, ['status' => 'deleted']);
+        }
+    } catch (Throwable $e) {
+        error_log('Stellise account deletion: ' . get_class($e));
+    }
+    if ($pdo->inTransaction()) {
+        $pdo->rollBack();
+    }
+    return ApiResponse::error(503, 'Server Unavailable');
 }

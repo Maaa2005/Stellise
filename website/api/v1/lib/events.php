@@ -164,7 +164,9 @@ function api_stats(ApiRequest $request): ApiResponse
     ]);
 }
 
-function events_forget(string $uid): void
+function events_forget(string $uid): bool
 {
-    premium_db()?->prepare('DELETE FROM events WHERE uid = ?')->execute([$uid]);
+    $delete = premium_db()?->prepare('DELETE FROM events WHERE uid = ?');
+    // 再試行で対象が0件なのは成功。接続・準備・実行の失敗とは区別する。
+    return $delete && $delete->execute([$uid]);
 }

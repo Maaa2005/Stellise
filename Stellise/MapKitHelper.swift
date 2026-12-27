@@ -4,10 +4,13 @@ import CoreLocation
 
 class MapKitHelper {
     
-    static func calculateTravelTime(from origin: CLLocationCoordinate2D, to address: String, mode: String) async -> Int? {
+    static func calculateTravelTime(from origin: CLLocationCoordinate2D, to address: String, mode: String,
+                                    canUseDestination: () -> Bool) async -> Int? {
+        guard !Task.isCancelled, canUseDestination() else { return nil }
         // 住所から座標へ変換
         guard let geocodingRequest = MKGeocodingRequest(addressString: address),
-              let destination = try? await geocodingRequest.mapItems.first else {
+              let destination = try? await geocodingRequest.mapItems.first,
+              !Task.isCancelled, canUseDestination() else {
             return nil
         }
         

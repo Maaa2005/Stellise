@@ -33,7 +33,8 @@ final class EventTracker {
     private let pendingKey = "pendingEvents"
     private let dailySentKey = "dailyEventsSent"
     private let maxPending = 200
-    private var isFlushing = false
+    private var activeFlush: Task<Void, Never>?
+    private var evictedDuringUpload = 0
     private let isoFormatter = ISO8601DateFormatter()
 
     private init() {}
@@ -44,7 +45,9 @@ final class EventTracker {
         pending.append(Pending(name: name.rawValue, at: isoFormatter.string(from: Date())))
         // 長く圏外でも端末を圧迫しないよう、古いものから捨てる
         if pending.count > maxPending {
-            pending.removeFirst(pending.count - maxPending)
+            let excess = pending.count - maxPending
+            pending.removeFirst(excess)
+            if activeFlush != nil { evictedDuringUpload += excess }
         }
         savePending(pending)
         Task { await flush() }
@@ -62,30 +65,44 @@ final class EventTracker {
 
     /// 溜まっている分を送る。失敗したら次の機会にもう一度
     func flush() async {
-        guard !isFlushing, Auth.auth().currentUser != nil else { return }
-        let batch = Array(loadPending().prefix(50))
-        guard !batch.isEmpty,
+        guard activeFlush == nil, let uid = Auth.auth().currentUser?.uid, !loadPending().isEmpty else { return }
+        // 認証待ちも送信中に含める。reset 後に始まった別の送信は解除しない。
+        let task = Task { await sendBatch(for: uid) }
+        activeFlush = task
+        await task.value
+        if activeFlush == task { activeFlush = nil }
+    }
+
+    private func sendBatch(for uid: String) async {
+        guard !Task.isCancelled,
               var request = await StelliseAPI.authorizedRequest(path: "/event", method: "POST"),
-              let body = try? JSONEncoder().encode(["events": batch]) else { return }
-        isFlushing = true
-        defer { isFlushing = false }
+              !Task.isCancelled, Auth.auth().currentUser?.uid == uid,
+              request.value(forHTTPHeaderField: "Authorization") != nil else { return }
+        let batch = Array(loadPending().prefix(50))
+        guard !batch.isEmpty, let body = try? JSONEncoder().encode(["events": batch]) else { return }
+        evictedDuringUpload = 0
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = body
         do {
             let (_, response) = try await URLSession.shared.data(for: request)
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             // 200 は受け付け済み、400 は送り直しても通らない中身なので、どちらも端末から消す
-            guard status == 200 || status == 400 else { return }
+            guard !Task.isCancelled, status == 200 || status == 400 else { return }
+            // 通信中に上限から押し出された分は二重に消さない。同時刻・同じ種類でも区別する。
+            let remaining = max(0, batch.count - evictedDuringUpload)
             var pending = loadPending()
-            pending.removeFirst(min(batch.count, pending.count))
+            pending.removeFirst(min(remaining, pending.count))
             savePending(pending)
         } catch {
+            guard !Task.isCancelled else { return }
             debugLog("⚠️ イベント送信に失敗（次回また送る）: \(error.localizedDescription)")
         }
     }
 
     /// アカウント削除のときに、端末に残っている未送信分も消す
     func reset() {
+        activeFlush?.cancel()
+        activeFlush = nil
         UserDefaults.standard.removeObject(forKey: pendingKey)
         UserDefaults.standard.removeObject(forKey: dailySentKey)
     }
