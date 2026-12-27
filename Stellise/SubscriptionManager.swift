@@ -7,26 +7,36 @@ import Combine
 enum StelliseAPI {
     static let baseURL = "https://stellise-app.com/api/v1"
 
-    static func authorizedRequest(path: String, method: String = "GET") async -> URLRequest? {
-        guard let url = URL(string: baseURL + path) else { return nil }
-        var request = URLRequest(url: url)
-        request.httpMethod = method
+    static func authorizedRequest(path: String, method: String = "GET", for uid: String? = nil) async -> URLRequest? {
+        guard let url = URL(string: baseURL + path),
+              var request = await authorizedRequest(url: url, method: method, for: uid) else { return nil }
         request.timeoutInterval = 20
-        // 初回起動では、匿名サインインが終わる前に天気や Pro 判定が走り、トークンなし（401）で失敗していた。
-        // サインインを少しだけ待ってから送る
-        let user = await waitForSignedInUser()
-        if let token = try? await user?.getIDToken() {
-            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        }
         return request
     }
 
-    /// サインイン済みのユーザー。まだなら最大 timeout 秒待つ（圏外などで終わらなければ nil）
+    /// 初回の匿名サインインを待つ。認証に失敗したときや、取得中に利用者が変わったときは送信しない。
+    static func authorizedRequest(url: URL, method: String = "GET", for uid: String? = nil) async -> URLRequest? {
+        guard url.absoluteString.hasPrefix(baseURL + "/"),
+              let user = await waitForSignedInUser(), uid == nil || uid == user.uid,
+              let token = try? await user.getIDToken(), !token.isEmpty,
+              token.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+              !Task.isCancelled, Auth.auth().currentUser?.uid == user.uid else { return nil }
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        return request
+    }
+
     static func waitForSignedInUser(timeout: TimeInterval = 10) async -> User? {
+        guard !Task.isCancelled else { return nil }
         if let user = Auth.auth().currentUser { return user }
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            try? await Task.sleep(for: .milliseconds(200))
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(timeout)
+        while clock.now < deadline {
+            do {
+                try await clock.sleep(until: min(deadline, clock.now + .milliseconds(200)))
+            } catch { return nil }
+            guard !Task.isCancelled, clock.now < deadline else { return nil }
             if let user = Auth.auth().currentUser { return user }
         }
         return nil
@@ -197,8 +207,7 @@ class SubscriptionManager: ObservableObject {
     }
 
     private func syncWithServer(signedTransactions: [String]) async {
-        guard Auth.auth().currentUser != nil,
-              var request = await StelliseAPI.authorizedRequest(path: "/sync_entitlement", method: "POST"),
+        guard var request = await StelliseAPI.authorizedRequest(path: "/sync_entitlement", method: "POST"),
               let body = try? JSONEncoder().encode(["signed_transactions": signedTransactions]) else { return }
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = body
