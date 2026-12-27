@@ -88,6 +88,11 @@ final class AppState {
     var fallback = false
     func generateFallbackTasks(departureTime: Date, notice: String? = nil) { fallback = true }
 
+    // The request probe starts after StoreKit has captured the account and sync revision.
+    private func isCurrent(_ started: UInt64) -> Bool {
+        !Task.isCancelled && started == 1 && Auth.auth().currentUser?.uid == "fixture"
+    }
+
     func exercise(_ endpoint: String, _ scenario: Scenario) async {
         let auth = Auth.shared, spy = RequestSpy.shared
         auth.now = .zero; auth.newUser = false; auth.scenario = scenario
@@ -106,7 +111,7 @@ final class AppState {
             check(fallback == (!scenario.succeeds && !Task.isCancelled), label + " fallback")
             check((dailyTasks.first?.title == "ok") == scenario.succeeds, label + " response")
         default:
-            await syncWithServer(signedTransactions: ["example"])
+            await syncWithServer(signedTransactions: ["example"], uid: "fixture", started: 1)
         }
         check(spy.requests.count == (scenario.succeeds ? 1 : 0), label + " dispatch count")
         if scenario == .cancelWait { check(auth.now == .milliseconds(200), label + " stopped polling") }
