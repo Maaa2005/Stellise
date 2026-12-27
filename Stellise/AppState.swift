@@ -975,18 +975,45 @@ class AppState: ObservableObject {
         }
     }
 
-    /// サーバ側のサブコレクションと認証ユーザーを一括削除する。
-    func deleteRemoteAccount() async throws {
-        guard let user = Auth.auth().currentUser else { return }
-        let token = try await user.getIDToken()
-        guard let url = URL(string: "\(serverBaseURL)/delete_account") else {
-            throw URLError(.badURL)
+    // MARK: - アカウント削除
+    @Published private(set) var isDeletingAccount = false
+    private var pendingSignOutUID: String?
+
+    /// 確認画面を開いた時のアカウントだけを対象にする。画面が開き直されても二重送信しない。
+    func deleteAccount(for uid: String) async throws {
+        let auth = Auth.auth()
+        guard !isDeletingAccount else { throw URLError(.cancelled) }
+        guard !uid.isEmpty, auth.currentUser?.uid == uid else { throw URLError(.userAuthenticationRequired) }
+        isDeletingAccount = true
+        defer { isDeletingAccount = false }
+
+        // サーバーで削除済みならトークンを再取得できないことがある。
+        // サインアウトだけ失敗した場合、同じUIDで再確認した時に限りそこから再開する。
+        if pendingSignOutUID != uid {
+            pendingSignOutUID = nil
+            try await deleteRemoteAccount(for: uid)
+            guard auth.currentUser?.uid == uid else { throw URLError(.userAuthenticationRequired) }
+            pendingSignOutUID = uid
         }
-        var request = URLRequest(url: url)
-        request.httpMethod = "DELETE"
-        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        let (_, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+        try Task.checkCancellation()
+        try auth.signOut()
+        guard auth.currentUser == nil else { throw URLError(.userAuthenticationRequired) }
+        pendingSignOutUID = nil
+        resetAllUserData()
+        // 削除が完了してから、従来どおり次の利用のために匿名認証する。
+        _ = try? await auth.signInAnonymously()
+    }
+
+    private func deleteRemoteAccount(for uid: String) async throws {
+        struct DeletionResponse: Decodable { let status: String }
+        guard var request = await StelliseAPI.authorizedRequest(path: "/delete_account", method: "DELETE", for: uid),
+              Auth.auth().currentUser?.uid == uid else { throw URLError(.userAuthenticationRequired) }
+        // 複数の保存先の削除を待つため、従来の URLRequest の待ち時間を保つ。
+        request.timeoutInterval = 60
+        try Task.checkCancellation()
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse, http.url == request.url, http.statusCode == 200,
+              try JSONDecoder().decode(DeletionResponse.self, from: data).status == "deleted" else {
             throw URLError(.badServerResponse)
         }
     }
