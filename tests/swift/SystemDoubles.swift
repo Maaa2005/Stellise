@@ -28,6 +28,7 @@ final class SubscriptionManager { var isPremium = false; func updateStatus() asy
 final class EventTracker {
     enum Name { case appOpen, tasksAI, tasksFallback, onboardingDone, nightStarted }
     static let shared = EventTracker()
+    var deletionPending = false
     var events: [Name] = []
     var flushes = 0
     func track(_ name: Name) { events.append(name) }
@@ -93,9 +94,16 @@ struct Auth {
     var user: Auth { self }
     var currentUser: Auth? { Self.loggedIn ? self : nil }
     func signInAnonymously(_ completion: (Auth?, Error?) -> Void) { Self.signIns += 1 }
+    func signOut() throws { Self.loggedIn = false }
     func getIDToken() async throws -> String { Auth.onToken?(); return "fake" }
 }
-enum StelliseAPI { static let baseURL = "https://example.invalid" }
+enum StelliseAPI {
+    static let baseURL = "https://example.invalid"
+    // 退会操作そのものは account-deletion.sh で本物の認証処理を通す。
+    static func authorizedRequest(path: String, method: String, for uid: String) async -> URLRequest? {
+        fatalError("Unexpected account request in calendar or alarm flow")
+    }
+}
 final class URLSession {
     static let shared = URLSession()
     static var sent: [URLRequest] = []

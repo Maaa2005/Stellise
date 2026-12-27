@@ -28,7 +28,8 @@ import Foundation
     static var calls = 0
     static var duringAuth: (() async -> Void)?
     static var authenticated = true
-    static func authorizedRequest(path: String, method: String) async -> URLRequest? {
+    static func authorizedRequest(path: String, method: String, for uid: String) async -> URLRequest? {
+        precondition(uid == Auth.auth().currentUser?.uid)
         calls += 1
         let hook = duringAuth
         duringAuth = nil
@@ -81,6 +82,19 @@ func debugLog(_ message: String) {}
     await tracker.flush()
     check(StelliseAPI.calls == 1 && session.batches == [[first]] && store.events.isEmpty,
           "認証待ちの再入でも同じ分を二度送らない")
+
+    session.batches = []
+    store.events = [first]
+    StelliseAPI.duringAuth = { tracker.deletionPending = true }
+    await tracker.flush()
+    tracker.trackOncePerDay(.appOpen)
+    tracker.track(.departed)
+    await tracker.flush()
+    check(session.batches.isEmpty && store.events == [first] && store.dictionary(forKey: "dailyEventsSent") == nil,
+          "退会中は認証待ちも中断し、送信・追記せず未送信分を保留する")
+    tracker.deletionPending = false
+    await tracker.flush()
+    check(session.batches == [[first]] && store.events.isEmpty, "退会失敗なら保留分を1回だけ再送できる")
 
     session.batches = []
     store.events = [first]

@@ -4,26 +4,30 @@ declare(strict_types=1);
 // php tests/php/event-deletion.php（PHP 8.1+、pdo_sqlite）。実DB・署名・通信は使わない。
 $lib = dirname(__DIR__, 2) . '/website/api/v1/lib';
 require $lib . '/core.php';
+require $lib . '/quota.php';
 require $lib . '/premium.php';
 require $lib . '/events.php';
 require $lib . '/handlers.php';
 
-// quota.php と firebase.php は読み込まない。接続不能と外部サービスの失敗を独立に再現する。
-$db = null;
-$remoteOK = true;
-$remoteCalls = 0;
-function quota_db(): ?PDO
+// 実際の4表の削除を通し、Firestore と Auth の境界だけを置き換える。
+$GLOBALS['stellise_quota_pdo'] = null;
+$firestoreOK = $authOK = true;
+$remoteCalls = [];
+function firestore_delete_user_data(string $uid): bool
 {
-    return $GLOBALS['db'];
+    if ($uid !== 'first' || quota_db()->inTransaction()) {
+        throw new RuntimeException('unexpected Firestore call');
+    }
+    $GLOBALS['remoteCalls'][] = 'firestore';
+    return $GLOBALS['firestoreOK'];
 }
-function quota_forget(string $uid): void
+function firebase_delete_auth_user(string $uid): bool
 {
-    quota_db()?->prepare('DELETE FROM usage WHERE uid = ?')->execute([$uid]);
-}
-function firebase_delete_user(string $uid): bool
-{
-    $GLOBALS['remoteCalls']++;
-    return $GLOBALS['remoteOK'];
+    if ($uid !== 'first' || quota_db()->inTransaction() || !rows_are(['last'])) {
+        throw new RuntimeException('Auth must follow the commit of all four tables');
+    }
+    $GLOBALS['remoteCalls'][] = 'auth';
+    return $GLOBALS['authOK'];
 }
 function delete_fixture(): ApiResponse
 {
@@ -38,16 +42,15 @@ function check_case(bool $ok, string $label): void
 }
 
 $response = delete_fixture();
-check_case($response->status === 503 && $remoteCalls === 0, 'DB接続不能なら成功を返さず認証も残す');
+check_case($response->status === 503 && $remoteCalls === [], 'DB接続不能なら成功を返さず認証も残す');
 check_case(!events_forget('first'), '履歴の削除単体もDB接続不能を報告する');
 
-$db = new PDO('sqlite::memory:');
+$db = $GLOBALS['stellise_quota_pdo'] = new PDO('sqlite::memory:');
 $db->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-$db->exec('CREATE TABLE usage (uid TEXT PRIMARY KEY)');
-premium_migrate($db);
-events_migrate($db);
+$db->exec('PRAGMA foreign_keys = ON');
+quota_migrate($db);
 foreach (['first', 'last'] as $uid) {
-    $db->prepare('INSERT INTO usage VALUES (?)')->execute([$uid]);
+    $db->prepare("INSERT INTO usage VALUES (?, '2026-01-01', 'events', 1)")->execute([$uid]);
     $db->prepare('INSERT INTO entitlements (uid, first_seen, trial_ends, updated) VALUES (?, 1, 1, 1)')->execute([$uid]);
     $db->prepare("INSERT INTO purchase_claims VALUES ('fixture', ?)")->execute([$uid]);
     $db->prepare("INSERT INTO events (uid, name, day) VALUES (?, 'app_open', '2026-01-01')")->execute([$uid]);
@@ -62,20 +65,37 @@ function rows_are(array $expected): bool
     return true;
 }
 
-$remoteOK = false;
-check_case(delete_fixture()->status === 500 && rows_are(['first', 'last']), '外部の削除に失敗したらDBを変えない');
-$remoteOK = true;
-$db->exec("CREATE TRIGGER block_events BEFORE DELETE ON events BEGIN SELECT RAISE(ABORT, 'fixture'); END");
-foreach ([PDO::ERRMODE_EXCEPTION, PDO::ERRMODE_SILENT] as $mode) {
-    $db->setAttribute(PDO::ATTR_ERRMODE, $mode);
-    $response = delete_fixture();
-    check_case($response->status === 503 && !$db->inTransaction() && rows_are(['first', 'last']),
-        "履歴の削除失敗で成功を返さず、ほかの表も戻す（PDO mode {$mode}）");
+$firestoreOK = false;
+check_case(delete_fixture()->status === 500 && rows_are(['first', 'last']) && $remoteCalls === ['firestore'],
+    'Firestoreの削除に失敗したらDBと認証を変えない');
+$firestoreOK = true;
+foreach (['usage', 'entitlements', 'purchase_claims', 'events', 'commit'] as $step) {
+    if ($step === 'commit') {
+        // 各 DELETE は成功し、確定したときにだけ失敗する。
+        $db->exec('CREATE TABLE blocker (uid TEXT REFERENCES entitlements(uid) DEFERRABLE INITIALLY DEFERRED)');
+        $db->exec("INSERT INTO blocker VALUES ('first')");
+    } else {
+        $db->exec("CREATE TRIGGER block_delete BEFORE DELETE ON {$step} BEGIN SELECT RAISE(ABORT, 'fixture'); END");
+    }
+    foreach ([PDO::ERRMODE_EXCEPTION, PDO::ERRMODE_SILENT] as $mode) {
+        $remoteCalls = [];
+        $db->setAttribute(PDO::ATTR_ERRMODE, $mode);
+        $response = delete_fixture();
+        check_case($response->status === 503 && !$db->inTransaction() && rows_are(['first', 'last'])
+            && $remoteCalls === ['firestore'], "{$step}失敗で全表を戻し認証を残す（PDO mode {$mode}）");
+    }
+    $db->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+    $db->exec($step === 'commit' ? 'DROP TABLE blocker' : 'DROP TRIGGER block_delete');
 }
-$db->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-$db->exec('DROP TRIGGER block_events');
+$authOK = false;
+$remoteCalls = [];
+check_case(delete_fixture()->status === 500 && rows_are(['last']) && $remoteCalls === ['firestore', 'auth'],
+    '確定後の認証削除失敗を成功扱いしない');
+$authOK = true;
 foreach (['再試行', '同じ削除の繰り返し'] as $label) {
+    $remoteCalls = [];
     $response = delete_fixture();
-    check_case($response->status === 200 && $response->body === ['status' => 'deleted'] && rows_are(['last']),
+    check_case($response->status === 200 && $response->body === ['status' => 'deleted'] && rows_are(['last'])
+        && $remoteCalls === ['firestore', 'auth'],
         "{$label}は成功し、別の利用者の記録は残す");
 }

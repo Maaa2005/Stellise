@@ -39,8 +39,14 @@ final class EventTracker {
 
     private init() {}
 
+    // 削除中の送信でサーバーの履歴を作り直さない。失敗に備え端末の未送信分は残す。
+    var deletionPending = false {
+        didSet { if deletionPending { cancelFlush() } }
+    }
+
     /// 記録して、すぐに送れるなら送る
     func track(_ name: Name) {
+        guard !deletionPending else { return }
         var pending = loadPending()
         pending.append(Pending(name: name.rawValue, at: isoFormatter.string(from: Date())))
         // 長く圏外でも端末を圧迫しないよう、古いものから捨てる
@@ -55,6 +61,7 @@ final class EventTracker {
 
     /// 同じ日に何度起きても1回だけ送る（「その日アクティブだったか」を見るだけのもの）
     func trackOncePerDay(_ name: Name) {
+        guard !deletionPending else { return }
         let today = Self.dayKey(Date())
         var sent = UserDefaults.standard.dictionary(forKey: dailySentKey) as? [String: String] ?? [:]
         guard sent[name.rawValue] != today else { return }
@@ -65,7 +72,7 @@ final class EventTracker {
 
     /// 溜まっている分を送る。失敗したら次の機会にもう一度
     func flush() async {
-        guard activeFlush == nil, let uid = Auth.auth().currentUser?.uid, !loadPending().isEmpty else { return }
+        guard !deletionPending, activeFlush == nil, let uid = Auth.auth().currentUser?.uid, !loadPending().isEmpty else { return }
         // 認証待ちも送信中に含める。reset 後に始まった別の送信は解除しない。
         let task = Task { await sendBatch(for: uid) }
         activeFlush = task
@@ -75,7 +82,7 @@ final class EventTracker {
 
     private func sendBatch(for uid: String) async {
         guard !Task.isCancelled,
-              var request = await StelliseAPI.authorizedRequest(path: "/event", method: "POST"),
+              var request = await StelliseAPI.authorizedRequest(path: "/event", method: "POST", for: uid),
               !Task.isCancelled, Auth.auth().currentUser?.uid == uid,
               request.value(forHTTPHeaderField: "Authorization") != nil else { return }
         let batch = Array(loadPending().prefix(50))
@@ -99,10 +106,15 @@ final class EventTracker {
         }
     }
 
-    /// アカウント削除のときに、端末に残っている未送信分も消す
-    func reset() {
+    private func cancelFlush() {
         activeFlush?.cancel()
         activeFlush = nil
+    }
+
+    /// アカウント削除のときに、端末に残っている未送信分も消す
+    func reset() {
+        cancelFlush()
+        deletionPending = false
         UserDefaults.standard.removeObject(forKey: pendingKey)
         UserDefaults.standard.removeObject(forKey: dailySentKey)
     }

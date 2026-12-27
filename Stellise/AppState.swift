@@ -74,9 +74,9 @@ class AppState: ObservableObject {
     private var morningAlarmTask: Task<Void, Never>?
     private var revision = UUID()
     private var accountID = UUID()
-    @Published private var deletingAccount = false
 
-    var hasConsent: Bool { userData.hasConsented && !deletingAccount }
+    private var deletionPending: Bool { isDeletingAccount || pendingSignOutUID != nil }
+    var hasConsent: Bool { userData.hasConsented && !deletionPending }
     var consentSession: UUID? { hasConsent ? accountID : nil }
     var canUseApp: Bool { hasConsent && !needsOnboarding }
     private var canUseCalendar: Bool { canUseApp && userData.calendarLinked && calendarManager.hasFullAccess }
@@ -1075,33 +1075,53 @@ class AppState: ObservableObject {
         }
     }
 
-    /// サーバ側のサブコレクションと認証ユーザーを一括削除する。
-    func deleteRemoteAccount() async throws {
-        guard canUseApp else { throw CancellationError() }
-        deletingAccount = true
+    // MARK: - アカウント削除
+    @Published private(set) var isDeletingAccount = false
+    private var pendingSignOutUID: String?
+
+    /// 確認画面を開いた時のアカウントだけを対象にする。画面が開き直されても二重送信しない。
+    func deleteAccount(for uid: String) async throws {
+        let auth = Auth.auth()
+        guard !isDeletingAccount, canUseApp || pendingSignOutUID == uid else { throw URLError(.cancelled) }
+        guard !uid.isEmpty, auth.currentUser?.uid == uid else { throw URLError(.userAuthenticationRequired) }
+        isDeletingAccount = true
+        EventTracker.shared.deletionPending = true
         accountID = UUID()
         invalidateSchedule()
         clearBedtimeReminders()
-        do {
-            try await sendDeleteRequest()
-        } catch {
-            deletingAccount = false
-            scheduleBedtimeReminder()
-            throw error
+        defer {
+            isDeletingAccount = false
+            // 削除済みでサインアウトだけが残る間は、同期や通知を再開しない。
+            EventTracker.shared.deletionPending = deletionPending
+            if canUseApp, auth.currentUser?.uid == uid { scheduleBedtimeReminder() }
         }
+
+        // サーバーで削除済みならトークンを再取得できないことがある。
+        // サインアウトだけ失敗した場合、同じUIDで再確認した時に限りそこから再開する。
+        if pendingSignOutUID != uid {
+            pendingSignOutUID = nil
+            try await deleteRemoteAccount(for: uid)
+            guard auth.currentUser?.uid == uid else { throw URLError(.userAuthenticationRequired) }
+            pendingSignOutUID = uid
+        }
+        try Task.checkCancellation()
+        try auth.signOut()
+        guard auth.currentUser == nil else { throw URLError(.userAuthenticationRequired) }
+        pendingSignOutUID = nil
+        // 匿名アカウントを作り直すのは、次に利用に同意したとき。
+        resetAllUserData()
     }
 
-    private func sendDeleteRequest() async throws {
-        guard let user = Auth.auth().currentUser else { return }
-        let token = try await user.getIDToken()
-        guard let url = URL(string: "\(serverBaseURL)/delete_account") else {
-            throw URLError(.badURL)
-        }
-        var request = URLRequest(url: url)
-        request.httpMethod = "DELETE"
-        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        let (_, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+    private func deleteRemoteAccount(for uid: String) async throws {
+        struct DeletionResponse: Decodable { let status: String }
+        guard var request = await StelliseAPI.authorizedRequest(path: "/delete_account", method: "DELETE", for: uid),
+              Auth.auth().currentUser?.uid == uid else { throw URLError(.userAuthenticationRequired) }
+        // 複数の保存先の削除を待つため、従来の URLRequest の待ち時間を保つ。
+        request.timeoutInterval = 60
+        try Task.checkCancellation()
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse, http.url == request.url, http.statusCode == 200,
+              try JSONDecoder().decode(DeletionResponse.self, from: data).status == "deleted" else {
             throw URLError(.badServerResponse)
         }
     }
@@ -1122,7 +1142,6 @@ class AppState: ObservableObject {
         SnoozeGuard.shared.reset()
         UserDefaults.standard.removeObject(forKey: Self.lastTravelSecondsKey)
         userData = UserData()
-        deletingAccount = false
         sleepSessionStart = nil
         nightlySnoreCount = 0
         nightlyMovementCount = 0
@@ -1213,16 +1232,16 @@ class AppState: ObservableObject {
 
     @discardableResult
     func requestCalendarLink() async -> Bool {
-        guard !deletingAccount else { return false }
+        guard !deletionPending else { return false }
         let id = revision
         let granted = await calendarManager.requestAccess()
-        guard id == revision, !Task.isCancelled, !deletingAccount else { return false }
+        guard id == revision, !Task.isCancelled, !deletionPending else { return false }
         if granted { linkAuthorizedCalendar() } else { unlinkCalendar() }
         return true
     }
 
     func linkAuthorizedCalendar() {
-        guard !deletingAccount else { return }
+        guard !deletionPending else { return }
         guard calendarManager.hasFullAccess else { unlinkCalendar(); return }
         userData.calendarLinked = true
         guard canUseApp else { return }
