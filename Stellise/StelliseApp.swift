@@ -7,6 +7,7 @@ import AlarmKit
 class AppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey : Any]? = nil) -> Bool {
+        guard !AppMode.isDemo else { return true }
         FirebaseApp.configure()
 
         // 匿名サインイン: サーバAPIのBearer認証（Pro判定・3朝無料もUIDごと）と
@@ -129,6 +130,7 @@ struct StelliseApp: App {
             
             // --- ライフサイクル管理 ---
             .onChange(of: appState.selectedTab) { oldTab, newTab in
+                guard !AppMode.isDemo else { return }
                 if newTab == 1 {
                     // 夜へ: アラーム待機モード。タスク自動生成はしない（アラーム発火 or 手動生成）。
                     Task {
@@ -154,6 +156,7 @@ struct StelliseApp: App {
                 checkTimeAndSwitchTab()
             }
             .onChange(of: scenePhase) { oldPhase, newPhase in
+                guard !AppMode.isDemo else { return }
                 if newPhase != .active {
                     // 夜の回数をまとめて保存しているので、裏に回るときに書き出す
                     appState.flushPendingNightSave()

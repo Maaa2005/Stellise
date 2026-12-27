@@ -76,10 +76,13 @@ struct SleepDataView: View {
             settingsGear
         }
         .sheet(isPresented: $isShowingSettings) {
-            SettingsView()
-                .environmentObject(appState)
-                .environmentObject(subscriptionManager)
-                .preferredColorScheme(.dark)
+            // @AppStorage を持つ設定画面は撮影時には生成もしない。
+            if !AppMode.isDemo {
+                SettingsView()
+                    .environmentObject(appState)
+                    .environmentObject(subscriptionManager)
+                    .preferredColorScheme(.dark)
+            }
         }
         .sheet(isPresented: $isShowingFullReport) {
             SleepReportModalView()
@@ -315,6 +318,7 @@ struct SleepDataView: View {
             .accessibilityValue(appState.userData.isSmartAlarmEnabled ? "オン" : "オフ")
 
             Button {
+                guard !AppMode.isDemo else { return }
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 if subscriptionManager.isPremium {
                     isShowingSoundPicker = true
@@ -448,6 +452,7 @@ struct SleepDataView: View {
             HStack {
                 Spacer()
                 Button {
+                    guard !AppMode.isDemo else { return }
                     let g = UIImpactFeedbackGenerator(style: .light); g.impactOccurred()
                     isShowingSettings = true
                 } label: {

@@ -3,11 +3,12 @@ import EventKit
 
 class CalendarManager {
     
-    let eventStore = EKEventStore()
+    private let eventStore = AppMode.isDemo ? nil : EKEventStore()
 
     // 1. ユーザーに「アクセス許可」をリクエストする関数
     func requestAccess() async -> Bool {
-        
+        guard let eventStore else { return false }
+
         // ★★★ 修正 (iOS 17 Deprecation 対策) ★★★
         // 古い requestAccess(to:) は completion handler ベースの
         // requestFullAccessToEvents に置き換える必要があります。
@@ -32,7 +33,8 @@ class CalendarManager {
     
     // 2. 「今日」と「明日」のイベントを取得する関数
     func fetchTodayAndTomorrowEvents() async -> [EKEvent] {
-        
+        guard let eventStore else { return [] }
+
         // ★★★ 修正 (iOS 17 Deprecation 対策) ★★★
         // 古い .authorized の代わりに .fullAccess をチェックします
         let status = EKEventStore.authorizationStatus(for: .event)

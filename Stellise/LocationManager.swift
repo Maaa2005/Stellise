@@ -4,7 +4,8 @@ import Combine
 
 class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
     
-    private let manager = CLLocationManager()
+    // すでに許可済みだと delegate 設定直後の通知から位置取得が始まる。撮影時は作らない。
+    private let manager = AppMode.isDemo ? nil : CLLocationManager()
     
     @Published var lastKnownLocation: CLLocationCoordinate2D?
     @Published var authorizationStatus: CLAuthorizationStatus
@@ -13,20 +14,21 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
     private var locationContinuation: CheckedContinuation<CLLocationCoordinate2D?, Error>?
 
     override init() {
-        self.authorizationStatus = manager.authorizationStatus
+        self.authorizationStatus = manager?.authorizationStatus ?? .notDetermined
         super.init()
-        manager.delegate = self
-        manager.desiredAccuracy = kCLLocationAccuracyReduced // 都市レベルの精度
+        manager?.delegate = self
+        manager?.desiredAccuracy = kCLLocationAccuracyReduced // 都市レベルの精度
     }
 
     /// 権限が未決定の場合にポップアップを出す（設定画面から呼ぶ用）
     func requestAuthorization() {
-        guard manager.authorizationStatus == .notDetermined else { return }
+        guard let manager, manager.authorizationStatus == .notDetermined else { return }
         manager.requestWhenInUseAuthorization()
     }
 
     /// 位置情報をリクエストする（許可がなければポップアップを出す）
     func requestLocation() async throws -> CLLocationCoordinate2D? {
+        guard let manager else { return nil }
         // 1. 権限状態を確認
         if manager.authorizationStatus == .notDetermined {
             debugLog("📍 権限が未定のため、ポップアップを表示します")

@@ -105,16 +105,19 @@ struct NightView: View {
         } // ZStackここまで
         .onAppear {
             now = AppClock.now()
-            appState.isAlarmFinished = false
-            startSleepMonitoring()
-            appState.requestNotificationPermission() // AlarmKit 権限ポップアップ（未許可時のみ表示）
-            appState.scheduleMorningAlarm()
-            UIApplication.shared.isIdleTimerDisabled = true
+            if !AppMode.isDemo {
+                appState.isAlarmFinished = false
+                startSleepMonitoring()
+                appState.requestNotificationPermission() // AlarmKit 権限ポップアップ（未許可時のみ表示）
+                appState.scheduleMorningAlarm()
+                UIApplication.shared.isIdleTimerDisabled = true
+            }
             withAnimation(.easeOut(duration: 1.4)) {
                 hasAppeared = true
             }
         }
         .onDisappear {
+            guard !AppMode.isDemo else { return }
             appState.sleepSoundManager.stopSound()
             
             // ★★★ 追加: 画面を離れる時はオートロックを元の設定(有効)に戻す ★★★
@@ -182,6 +185,8 @@ struct NightView: View {
                 preDawnProgress = newPreDawn
             }
 
+            // 撮影中もリングは描くが、時刻を変更してもアラームは動かさない。
+            guard !AppMode.isDemo else { return }
             // スマートアラーム窓判定 (30分前から)。設定OFF・アラームOFFのときは開かない
             let inWindow = timeUntilAlarm <= 1800 && timeUntilAlarm > 0
                 && appState.userData.isSmartAlarmEnabled
@@ -444,6 +449,7 @@ struct NightView: View {
 
                 // ロックオーバーレイ
                 Button {
+                    guard !AppMode.isDemo else { return }
                     isShowingPremium = true
                 } label: {
                     VStack(spacing: 8) {

@@ -21,7 +21,7 @@ enum SoundGateMode: String, Sendable {
     /// 今のビルドでの既定値。実機で取りこぼし0を確かめたら、Release も .on にする
     static var current: SoundGateMode {
         #if DEBUG
-        if let raw = UserDefaults.standard.string(forKey: "soundGateMode"), let mode = SoundGateMode(rawValue: raw) {
+        if !AppMode.isDemo, let raw = UserDefaults.standard.string(forKey: "soundGateMode"), let mode = SoundGateMode(rawValue: raw) {
             return mode
         }
         return .shadow
@@ -43,10 +43,11 @@ struct SoundGateStats: Codable, Sendable {
 
     static let storageKey = "soundGateLastNight"
     static func loadLastNight() -> SoundGateStats? {
-        guard let data = UserDefaults.standard.data(forKey: storageKey) else { return nil }
+        guard !AppMode.isDemo, let data = UserDefaults.standard.data(forKey: storageKey) else { return nil }
         return try? JSONDecoder().decode(SoundGateStats.self, from: data)
     }
     func saveAsLastNight() {
+        guard !AppMode.isDemo else { return }
         UserDefaults.standard.set(try? JSONEncoder().encode(self), forKey: Self.storageKey)
     }
 }
@@ -278,10 +279,7 @@ final class SoundAnalyzer: NSObject, ObservableObject {
     }
 
     func startAnalyzing() async {
-        guard !isAnalyzing else { return }
-        #if DEBUG
-        if DemoScene.current != nil { return }  // スクリーンショット用の場面ではマイクを使わない
-        #endif
+        guard !AppMode.isDemo, !isAnalyzing else { return }
         let runID = UUID()
         lifecycleID = runID
 

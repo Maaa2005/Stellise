@@ -167,6 +167,14 @@ class AppState: ObservableObject {
     
     // MARK: - 初期化
     init() {
+        #if DEBUG
+        // 保存済みのルーティンや睡眠履歴を一度も読み込まず、空のモデルから場面を作る。
+        if let scene = DemoScene.current {
+            userData = UserData()
+            applyDemo(scene)
+            return
+        }
+        #endif
         if let loadedData = AppState.loadUserData(appGroupID: appGroupID) {
             self.userData = loadedData
             self.needsOnboarding = false
@@ -195,9 +203,6 @@ class AppState: ObservableObject {
             self.lastSleepAdvice = latestReport.advice
         }
         setupSensorLink()
-        #if DEBUG
-        if let scene = DemoScene.current { applyDemo(scene) }
-        #endif
         // AudioSession はここでは触らない（起動しただけで他アプリの音楽を止めないため）。
         // アラーム鳴動時 (startAlarmEffects) と録音解析開始時 (SoundAnalyzer) に設定する。
     }
@@ -250,9 +255,7 @@ class AppState: ObservableObject {
     // ==========================================
         
         func refreshSmartSchedule(isPremium: Bool, forceRegenerate: Bool = false) async {
-        #if DEBUG
-        if DemoScene.current != nil { return }  // スクリーンショット用の場面では通信しない
-        #endif
+            guard !AppMode.isDemo else { return }
             
             await MainActor.run {
                 self.isLoading = true
@@ -644,9 +647,7 @@ class AppState: ObservableObject {
     // ==========================================
     
     func startMorningTrafficMonitoring(isPremium: Bool) {
-        #if DEBUG
-        if DemoScene.current != nil { return }  // スクリーンショット用の場面では通信しない
-        #endif
+        guard !AppMode.isDemo else { return }
         stopMorningTrafficMonitoring()
         guard isPremium else { return }
         
@@ -711,6 +712,7 @@ class AppState: ObservableObject {
     // ==========================================
     
     func stopAlarm(isPremium: Bool) {
+        guard !AppMode.isDemo else { return }
         isAlarmRinging = false
         smartAlarmTriggered = false
         isAlarmFinished = true
@@ -793,7 +795,7 @@ class AppState: ObservableObject {
         }
         
         func cancelSnoozeGuardIfNeeded() {
-            guard let firstTask = dailyTasks.first else { return }
+            guard !AppMode.isDemo, let firstTask = dailyTasks.first else { return }
             if firstTask.isCompleted {
                 debugLog("🛑 最初のタスクが完了したため、スヌーズガードを解除します")
                 snoozeGuardTask?.cancel()
@@ -810,11 +812,12 @@ class AppState: ObservableObject {
     // MARK: - API通信 (天気・交通)
     // ==========================================
     private func getAuthToken() async -> String? {
-        guard let user = Auth.auth().currentUser else { return nil }
+        guard !AppMode.isDemo, let user = Auth.auth().currentUser else { return nil }
         return try? await user.getIDToken()
     }
     
     func fetchTravelTime(origin: String, destination: String, mode: String, isPremium: Bool) async -> Int {
+        guard !AppMode.isDemo else { return 1800 }
         // 電車は Google Maps の API が日本の経路に対応していない（常に経路不明になる）。
         // Apple の MapKit は日本の電車の所要時間を出せるので、電車は無料・Pro とも端末内で計算する。
         // Google は渋滞を反映できる車・徒歩にだけ使う（docs/decisions C-5）
@@ -868,9 +871,7 @@ class AppState: ObservableObject {
     }
     
     func fetchWeatherForCurrentLocation() async {
-        #if DEBUG
-        if DemoScene.current != nil { return }  // スクリーンショット用の場面では通信しない
-        #endif
+        guard !AppMode.isDemo else { return }
         guard let loc = locationManager.lastKnownLocation else { return }
         let urlString = "\(serverBaseURL)/get_weather?lat=\(loc.latitude)&lon=\(loc.longitude)"
         guard let url = URL(string: urlString) else { return }
@@ -939,6 +940,7 @@ class AppState: ObservableObject {
     // ==========================================
     
     private static func getSaveURL(appGroupID: String) -> URL? {
+        guard !AppMode.isDemo else { return nil }
         if let sharedURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupID)?.appendingPathComponent("my_routines.json") {
             return sharedURL
         }
@@ -955,18 +957,13 @@ class AppState: ObservableObject {
 
     /// dailyTasks の変更を userData に写して保存する（didSet から呼ばれる）。
     private func persistDailyTasks() {
-        #if DEBUG
-        if DemoScene.current != nil { return }  // スクリーンショット用の場面では保存しない
-        #endif
+        guard !AppMode.isDemo else { return }
         userData.dailyTasks = dailyTasks
         userData.lastScheduleDate = AppState.dayKey(Date())
         save()
     }
 
     func save(reloadWidgets: Bool = true) {
-        #if DEBUG
-        if DemoScene.current != nil { return }  // スクリーンショット用の場面では保存しない
-        #endif
         guard let url = AppState.getSaveURL(appGroupID: appGroupID) else { return }
         do {
             let encoded = try JSONEncoder().encode(userData)
@@ -986,9 +983,6 @@ class AppState: ObservableObject {
 
     /// Siri/App IntentがApp Groupのタスクを更新した後、フォアグラウンド復帰時に取り込む。
     func reloadSharedUserData() {
-        #if DEBUG
-        if DemoScene.current != nil { return }  // スクリーンショット用の場面では通信しない
-        #endif
         guard let loaded = AppState.loadUserData(appGroupID: appGroupID) else { return }
         userData = loaded
         movementThreshold = loaded.movementThreshold
@@ -1001,6 +995,7 @@ class AppState: ObservableObject {
 
     /// サーバ側のサブコレクションと認証ユーザーを一括削除する。
     func deleteRemoteAccount() async throws {
+        guard !AppMode.isDemo else { throw CancellationError() }
         guard let user = Auth.auth().currentUser else { return }
         let token = try await user.getIDToken()
         guard let url = URL(string: "\(serverBaseURL)/delete_account") else {
@@ -1017,6 +1012,7 @@ class AppState: ObservableObject {
 
     /// アカウント削除時に端末内の全ユーザーデータを消去する
     func resetAllUserData() {
+        guard !AppMode.isDemo else { return }
         cancelMorningAlarm()
         try? AlarmManager.shared.stop(id: snoozeGuardAlarmID)
         try? AlarmManager.shared.cancel(id: snoozeGuardAlarmID)
@@ -1116,6 +1112,7 @@ class AppState: ObservableObject {
         }
     
     func finishOnboarding(didLinkCalendar: Bool) async {
+        guard !AppMode.isDemo else { return }
         if didLinkCalendar {
             let granted = await calendarManager.requestAccess()
             await MainActor.run { self.userData.calendarLinked = granted }
@@ -1166,6 +1163,7 @@ class AppState: ObservableObject {
     }
     
     func startAlarmEffects() {
+            guard !AppMode.isDemo else { return }
             // 睡眠音を先に止めてからアラーム用セッションを設定
             sleepSoundManager.prepareForAlarm()
             configureAudioSession()
@@ -1326,9 +1324,7 @@ class AppState: ObservableObject {
 
     /// AlarmKit の使用許可をユーザーに求める
     func requestNotificationPermission() {
-        #if DEBUG
-        if DemoScene.current != nil { return }  // スクリーンショット用の場面では許可を求めない
-        #endif
+        guard !AppMode.isDemo else { return }
         Task {
             do {
                 _ = try await AlarmManager.shared.requestAuthorization()
@@ -1341,9 +1337,7 @@ class AppState: ObservableObject {
 
     /// AlarmKit で朝のアラームをスケジュールする
     func scheduleMorningAlarm() {
-        #if DEBUG
-        if DemoScene.current != nil { return }  // スクリーンショット用の場面では許可を求めない
-        #endif
+        guard !AppMode.isDemo else { return }
         cancelMorningAlarm()
         // アラーム変更のたびに就寝リマインダーも追従させる（アラームOFF時は内部で解除される）
         scheduleBedtimeReminder()
@@ -1382,9 +1376,7 @@ class AppState: ObservableObject {
 
     /// 就寝リマインダー通知をスケジュールする（アラーム時刻の8時間30分前・毎日repeat）
     func scheduleBedtimeReminder() {
-        #if DEBUG
-        if DemoScene.current != nil { return }  // スクリーンショット用の場面では許可を求めない
-        #endif
+        guard !AppMode.isDemo else { return }
         let center = UNUserNotificationCenter.current()
         center.removePendingNotificationRequests(withIdentifiers: [bedtimeReminderID])
 
@@ -1430,6 +1422,7 @@ class AppState: ObservableObject {
 
     /// スケジュール済みの朝アラームをキャンセルする（同期）
     func cancelMorningAlarm() {
+        guard !AppMode.isDemo else { return }
         // 鳴動中(alerting)の場合は stop、予約中の場合は cancel で確実に消す
         try? AlarmManager.shared.stop(id: morningAlarmID)
         do {

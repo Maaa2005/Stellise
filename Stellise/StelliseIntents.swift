@@ -9,7 +9,8 @@ struct SharedDataLoader: Sendable {
     
     // URLを生成するだけのヘルパー関数 (プロパティではない)
     private static func getSaveURL() -> URL? {
-        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupID)?
+        guard !AppMode.isDemo else { return nil }
+        return FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupID)?
             .appendingPathComponent("my_routines.json")
     }
     

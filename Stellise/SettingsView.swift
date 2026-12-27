@@ -294,7 +294,7 @@ struct SettingsView: View {
                     Button(isDeletingAccount ? "削除中…" : "アカウントを完全に削除", role: .destructive) {
                         showDeleteAlert = true
                     }
-                    .disabled(isDeletingAccount)
+                    .disabled(AppMode.isDemo || isDeletingAccount)
                 }
             }
             .listStyle(.insetGrouped)
@@ -537,6 +537,7 @@ struct SettingsView: View {
         }
 
     private func deleteAccount() {
+        guard !AppMode.isDemo else { return }
         Task {
             isDeletingAccount = true
             defer { isDeletingAccount = false }
