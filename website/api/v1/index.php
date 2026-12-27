@@ -32,6 +32,7 @@ try {
         $query,
         $headers,
         $body,
+        (string) ($_SERVER['REMOTE_ADDR'] ?? ''),
     ));
 } catch (Throwable $e) {
     error_log('Stellise API: ' . get_class($e));

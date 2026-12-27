@@ -36,6 +36,8 @@ final class ApiRequest
         public readonly array $query = [],
         public readonly array $headers = [],
         public readonly string $body = '',
+        // 送信元IP（REMOTE_ADDR）。X-Forwarded-For は誰でも書けるので見ない
+        public readonly string $clientIp = '',
     ) {
     }
 
@@ -101,6 +103,8 @@ function stellise_config(): array
             $outside . DIRECTORY_SEPARATOR . 'stellise-service-account.json'
         ),
         'data_dir' => $pick('STELLISE_DATA_DIR', 'data_dir', $outside . DIRECTORY_SEPARATOR . 'stellise-data'),
+        // 管理用の合言葉（ヘルスチェックの詳細を見るため）。空なら詳細は誰にも返さない
+        'admin_token' => trim($pick('STELLISE_ADMIN_TOKEN', 'admin_token')),
         'bundle_id' => $pick('STELLISE_BUNDLE_ID', 'bundle_id', 'com.yuutokiwai.Stellise.dev'),
         // App Review と TestFlight はサンドボックス購入で動くので、既定で受け付ける
         'allow_sandbox' => $pick('STELLISE_ALLOW_SANDBOX', 'allow_sandbox', '1') !== '0',
@@ -200,7 +204,58 @@ function base64url_decode(string $data): string|false
     return base64_decode($padded, true);
 }
 
-/** 小さなファイルキャッシュ（公開鍵・アクセストークン用）。 */
+/**
+ * 送信元ごとの回数制限に使う鍵。IP そのものは保存せず、日ごとに変わる鍵付きハッシュにする
+ * （翌日には同じ人だと辿れない）。IPv6 は端末ごとにアドレスが変わるので /64 単位でまとめる。
+ * 空文字は送信元のないCLIテスト専用。false は送信元を安定して識別できないため拒否。
+ */
+function stellise_client_key(string $ip): string|false
+{
+    if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false) {
+        // 先頭64ビット（16桁の16進）だけ使う
+        $ip = 'v6:' . substr(bin2hex((string) inet_pton($ip)), 0, 16);
+    } elseif (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) === false) {
+        return PHP_SAPI === 'cli' ? '' : false;
+    }
+    $secret = stellise_secret('ip-hash-key');
+    if ($secret === null) {
+        return false;
+    }
+    return 'ip:' . substr(hash_hmac('sha256', stellise_today_tokyo() . '|' . $ip, $secret), 0, 32);
+}
+
+/** 初回だけ生成し、競合時も全プロセスが共有ファイルから読み直せた値だけを使う。 */
+function stellise_secret(string $name): ?string
+{
+    $file = stellise_data_dir() . DIRECTORY_SEPARATOR . 'secret-' . $name;
+    if (!file_exists($file) && !is_link($file) && function_exists('link')) {
+        $value = bin2hex(random_bytes(32));
+        $tmp = $file . '.' . bin2hex(random_bytes(16));
+        $handle = @fopen($tmp, 'xb');
+        if ($handle !== false) {
+            try {
+                if (@chmod($tmp, 0600) && @fwrite($handle, $value) === strlen($value) && @fflush($handle)) {
+                    @link($tmp, $file); // 既存の鍵は上書きしない
+                }
+            } finally {
+                fclose($handle);
+                @unlink($tmp);
+            }
+        }
+    }
+    clearstatcache(true, $file);
+    if (is_link($file) || !is_file($file)) {
+        return null;
+    }
+    $raw = @file_get_contents($file);
+    if ($raw === false || strlen($raw) !== @filesize($file)) {
+        return null;
+    }
+    $value = trim($raw);
+    return strlen($value) >= 32 ? $value : null;
+}
+
+/** 小さなファイルキャッシュ（公開鍵・アクセストークン・天気用）。 */
 function stellise_cache_get(string $name): mixed
 {
     $file = stellise_data_dir() . DIRECTORY_SEPARATOR . 'cache-' . $name . '.json';

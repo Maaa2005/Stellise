@@ -38,7 +38,7 @@ try {
     $GLOBALS['stellise_config_override'] = [
         'data_dir' => $dir, 'service_account_path' => '', 'firebase_project_id' => 'fixture',
         'gemini_api_key' => '', 'openweather_api_key' => '', 'google_maps_api_key' => '',
-        'allow_sandbox' => false, 'bundle_id' => 'test.invalid',
+        'allow_sandbox' => false, 'bundle_id' => 'test.invalid', 'admin_token' => 'fixture',
     ];
     $pdo = new PDO('sqlite::memory:');
     $GLOBALS['stellise_quota_pdo'] = $pdo;
@@ -52,7 +52,8 @@ try {
     $a = rows($pdo, 'A');
     $b = rows($pdo, 'B');
     $sync = static fn (string $body): ApiResponse => api_sync_entitlement(new ApiRequest('POST', '/sync_entitlement', [], [], $body), 'B');
-    $health = static fn (): bool => api_health(new ApiRequest('GET', '/'))->body['checks']['apple_root'];
+    $health = static fn (): bool => api_health(new ApiRequest('GET', '/', headers: ['X-Admin-Token' => 'fixture']))
+        ->body['checks']['apple_root'];
     foreach (['missing', 'malformed'] as $state) {
         if ($state === 'malformed') {
             file_put_contents($cert, 'not a certificate');

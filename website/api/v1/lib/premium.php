@@ -48,34 +48,44 @@ function trial_end_for(int $firstSeen): int
         ->setTime(12, 0)->modify('+' . TRIAL_MORNINGS . ' days')->getTimestamp();
 }
 
-/** 行がなければ作る（＝3朝無料の開始）。 */
+/** trial_ends = 0 は送信元の上限で開始待ち。購入は妨げず、次回また枠を確認する。 */
 function entitlement_row(string $uid): ?array
 {
     $pdo = premium_db();
-    if ($pdo === null) {
+    if ($pdo === null || current_client_key() === false) {
         return null;
     }
-    $select = $pdo->prepare('SELECT * FROM entitlements WHERE uid = ?');
-    $select->execute([$uid]);
-    $row = $select->fetch(PDO::FETCH_ASSOC);
-    if ($row !== false) {
-        return $row;
-    }
-    $now = stellise_now();
-    $pdo->prepare('INSERT OR IGNORE INTO entitlements (uid, first_seen, trial_ends, purchase_expires, updated) VALUES (?, ?, ?, 0, ?)')
-        ->execute([$uid, $now, trial_end_for($now), $now]);
-    $select->execute([$uid]);
-    $row = $select->fetch(PDO::FETCH_ASSOC);
-    return $row === false ? null : $row;
+    return quota_transaction($pdo, static function () use ($pdo, $uid): array {
+        // 同じUIDの同時登録でも、枠を使うのは最初に体験を開始した1件だけ。
+        $select = $pdo->prepare('SELECT * FROM entitlements WHERE uid = ?');
+        $select->execute([$uid]);
+        $row = $select->fetch(PDO::FETCH_ASSOC);
+        if ($row !== false && (int) $row['trial_ends'] !== 0) {
+            return $row; // 開始済み。期限後も再付与しない
+        }
+        $now = stellise_now();
+        $start = ip_quota_consume('ip_new_trial', $pdo);
+        if ($row === false) {
+            $pdo->prepare('INSERT INTO entitlements (uid, first_seen, trial_ends, purchase_expires, updated) VALUES (?, ?, ?, 0, ?)')
+                ->execute([$uid, $now, $start ? trial_end_for($now) : 0, $now]);
+        } elseif ($start) {
+            $pdo->prepare('UPDATE entitlements SET trial_ends = ?, updated = ? WHERE uid = ? AND trial_ends = 0')
+                ->execute([trial_end_for($now), $now, $uid]);
+        } else {
+            return $row;
+        }
+        $select->execute([$uid]);
+        return $select->fetch(PDO::FETCH_ASSOC);
+    });
 }
 
 /** サーバー機能（執事モード・Google Maps 経路）を Pro として使えるか。 */
-function premium_status(string $uid): array
+function premium_status(string $uid): ?array
 {
     $row = entitlement_row($uid);
     $now = stellise_now();
     if ($row === null) {
-        return ['premium' => false, 'source' => null, 'trial_ends' => null, 'purchase_expires' => null];
+        return null;
     }
     $purchase = (int) $row['purchase_expires'];
     $trial = (int) $row['trial_ends'];
@@ -83,14 +93,14 @@ function premium_status(string $uid): array
     return [
         'premium' => $source !== null,
         'source' => $source,
-        'trial_ends' => $trial,
+        'trial_ends' => $trial > 0 ? $trial : null,
         'purchase_expires' => $purchase > 0 ? $purchase : null,
     ];
 }
 
 function is_premium(string $uid): bool
 {
-    return premium_status($uid)['premium'];
+    return premium_status($uid)['premium'] ?? false;
 }
 
 // ---------- Apple の署名付きトランザクション（JWS）の検証 ----------
@@ -289,6 +299,9 @@ function api_sync_entitlement(ApiRequest $request, string $uid): ApiResponse
     }
 
     $status = premium_status($uid);
+    if ($status === null) {
+        return ApiResponse::error(503, 'Server Unavailable');
+    }
     $now = stellise_now();
     $iso = static fn (?int $t): ?string => $t === null ? null : gmdate('Y-m-d\TH:i:s\Z', $t);
     return ApiResponse::json(200, [
@@ -302,6 +315,11 @@ function api_sync_entitlement(ApiRequest $request, string $uid): ApiResponse
 
 function premium_forget(PDO $pdo, string $uid): bool
 {
+    // 購入の利用枠は残す。再試行で置換先が既にあっても、元のUIDは同じ取引内で必ず消す。
+    $deleted = 'deleted:' . substr(hash('sha256', $uid), 0, 32);
     return $pdo->prepare('DELETE FROM entitlements WHERE uid = ?')->execute([$uid])
+        && $pdo->prepare('INSERT INTO purchase_claims (original_tx, uid)
+            SELECT original_tx, ? FROM purchase_claims WHERE uid = ?
+            ON CONFLICT (original_tx, uid) DO NOTHING')->execute([$deleted, $uid])
         && $pdo->prepare('DELETE FROM purchase_claims WHERE uid = ?')->execute([$uid]);
 }
