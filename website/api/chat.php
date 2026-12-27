@@ -52,67 +52,102 @@ function is_allowed_origin(string $origin): bool
     return preg_match('#^http://(localhost|127\.0\.0\.1)(:\d{1,5})?$#', $origin) === 1;
 }
 
+/** 共有の一時領域は列挙しない。このサイト専用で所有者以外が触れないディレクトリだけを使う。 */
 function rate_limit_dir(): string
 {
-    return rtrim(sys_get_temp_dir(), DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR;
+    $dir = rtrim(sys_get_temp_dir(), DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR
+        . 'stellise-support-' . hash('sha256', __DIR__);
+    if (!is_dir($dir)) {
+        @mkdir($dir, 0700);
+    }
+    clearstatcache(true, $dir);
+    $stat = @lstat($dir);
+    $owner = function_exists('posix_geteuid') ? posix_geteuid() : getmyuid();
+    if ($stat === false || !is_dir($dir) || is_link($dir) || $stat['uid'] !== $owner || ($stat['mode'] & 0077) !== 0) {
+        throw new SafeError('Rate limit directory unavailable');
+    }
+    return $dir;
 }
 
-/**
- * 期限切れの回数記録ファイルを消す。毎回やると重いので、だいたい50回に1回。
- * 以前は消す処理がなく、/tmp にファイルが溜まり続けていた。
- */
-function sweep_rate_limit_files(): void
+/** 更新と同じロックの中で、専用領域の期限切れの記録だけを掃除する。 */
+function sweep_rate_limit_files(string $dir, int $now): void
 {
-    if (random_int(1, 50) !== 1) {
-        return;
-    }
-    $files = glob(rate_limit_dir() . 'stellise-support-*.json') ?: [];
-    $expiresBefore = time() - RATE_WINDOW_SECONDS;
-    foreach ($files as $file) {
-        $modified = @filemtime($file);
-        if ($modified !== false && $modified < $expiresBefore) {
-            @unlink($file);
+    foreach (new DirectoryIterator($dir) as $entry) {
+        if (preg_match('/^[a-f0-9]{64}\.json$/D', $entry->getFilename()) !== 1
+            || $entry->isLink() || !$entry->isFile()) {
+            continue;
         }
+        if ($entry->getMTime() < $now - RATE_WINDOW_SECONDS) {
+            @unlink($entry->getPathname());
+        }
+    }
+}
+
+/** 途中までしか書けなかったときも前の回数を失わないよう、同じ場所で書き終えてから差し替える。 */
+function save_rate_limit(string $file, array $recent): void
+{
+    $data = json_encode($recent, JSON_THROW_ON_ERROR);
+    $tmp = $file . '.' . bin2hex(random_bytes(12));
+    $handle = @fopen($tmp, 'xb');
+    if ($handle === false) {
+        throw new SafeError('Rate limit write failed');
+    }
+    $written = @fwrite($handle, $data) === strlen($data) && @fflush($handle);
+    if (!@fclose($handle) || !$written || !@rename($tmp, $file)) {
+        @unlink($tmp);
+        throw new SafeError('Rate limit write failed');
     }
 }
 
 function is_rate_limited(string $address): bool
 {
-    $file = rate_limit_dir()
-        . 'stellise-support-'
-        . hash('sha256', $address)
-        . '.json';
-    $handle = @fopen($file, 'c+');
-    if ($handle === false || !flock($handle, LOCK_EX)) {
-        if (is_resource($handle)) {
-            fclose($handle);
-        }
-        return false;
+    $dir = rate_limit_dir();
+    // 差し替え・削除される記録自体ではなく、全員が同じファイルをロックする。通信前に解放する。
+    $lock = $dir . DIRECTORY_SEPARATOR . '.lock';
+    $handle = is_link($lock) || (file_exists($lock) && !is_file($lock)) ? false : @fopen($lock, 'c');
+    if ($handle === false) {
+        throw new SafeError('Rate limit lock unavailable');
     }
-
-    $raw = stream_get_contents($handle);
-    $decoded = json_decode($raw ?: '[]', true);
-    $now = time();
-    $recent = [];
-    if (is_array($decoded)) {
-        foreach ($decoded as $stamp) {
-            if (is_int($stamp) && $now - $stamp < RATE_WINDOW_SECONDS) {
-                $recent[] = $stamp;
+    try {
+        if (!@flock($handle, LOCK_EX)) {
+            throw new SafeError('Rate limit lock unavailable');
+        }
+        $now = time();
+        if (random_int(1, 50) === 1) {
+            sweep_rate_limit_files($dir, $now);
+        }
+        $file = $dir . DIRECTORY_SEPARATOR . hash('sha256', $address) . '.json';
+        $recent = [];
+        if (is_link($file)) {
+            throw new SafeError('Rate limit record unavailable');
+        }
+        if (file_exists($file)) {
+            $raw = is_file($file) ? @file_get_contents($file, false, null, 0, 4096) : false;
+            if ($raw === false || strlen($raw) !== @filesize($file)) {
+                throw new SafeError('Rate limit read failed');
+            }
+            $stamps = json_decode($raw, false, 2, JSON_THROW_ON_ERROR);
+            if (!is_array($stamps)) {
+                throw new SafeError('Rate limit record unreadable');
+            }
+            foreach ($stamps as $stamp) {
+                if (!is_int($stamp)) {
+                    throw new SafeError('Invalid rate limit record');
+                }
+                if ($now - $stamp < RATE_WINDOW_SECONDS) {
+                    $recent[] = $stamp;
+                }
             }
         }
-    }
-
-    $limited = count($recent) >= RATE_LIMIT;
-    if (!$limited) {
+        if (count($recent) >= RATE_LIMIT) {
+            return true;
+        }
         $recent[] = $now;
+        save_rate_limit($file, $recent);
+        return false;
+    } finally {
+        fclose($handle);
     }
-    ftruncate($handle, 0);
-    rewind($handle);
-    fwrite($handle, json_encode($recent));
-    fflush($handle);
-    flock($handle, LOCK_UN);
-    fclose($handle);
-    return $limited;
 }
 
 function load_runtime_config(): array
@@ -245,12 +280,10 @@ if (!is_allowed_origin((string) ($_SERVER['HTTP_ORIGIN'] ?? ''))) {
 if ((int) ($_SERVER['CONTENT_LENGTH'] ?? 0) > MAX_BODY_BYTES) {
     respond(413, ['error' => 'リクエストが大きすぎます。']);
 }
-sweep_rate_limit_files();
-if (is_rate_limited(client_address())) {
-    respond(429, fallback('少し時間をおいてから、もう一度お試しください。'));
-}
-
 try {
+    if (is_rate_limited(client_address())) {
+        respond(429, fallback('少し時間をおいてから、もう一度お試しください。'));
+    }
     $rawBody = file_get_contents('php://input', false, null, 0, MAX_BODY_BYTES + 1);
     if ($rawBody === false || strlen($rawBody) > MAX_BODY_BYTES) {
         respond(413, ['error' => 'リクエストが大きすぎます。']);
