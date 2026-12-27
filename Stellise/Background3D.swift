@@ -99,33 +99,26 @@ private struct CelestialSceneView: UIViewRepresentable {
         view.rendersContinuously = false
         view.preferredFramesPerSecond = 20     // 自転は140秒で1周、瞬きは数秒。20fpsで十分滑らか
 
-        let scene = SceneBuilder.makeScene(for: condition, hour: hour)
-        view.scene = scene.scene
-        context.coordinator.condition = condition
-        context.coordinator.body = scene.body
-        Self.applyPause(isPaused, to: view)
+        installScene(in: view, coordinator: context.coordinator)
         return view
     }
 
-    /// 止めるときは、アクション（自転・瞬き）も描画も止める
-    private static func applyPause(_ paused: Bool, to view: SCNView) {
-        view.scene?.isPaused = paused
-        view.isPlaying = !paused
+    private func installScene(in view: SCNView, coordinator: Coordinator) {
+        let scene = SceneBuilder.makeScene(for: condition, hour: hour)
+        view.scene = scene.scene
+        coordinator.condition = condition
+        coordinator.body = scene.body
+        // 天気と表示状態が同時に変わることもある。新しいシーンには必ず両方を反映する。
+        coordinator.applyPause(isPaused, to: view)
     }
 
     func updateUIView(_ view: SCNView, context: Context) {
-        // コンディション変化 → シーンごと差し替え
         if context.coordinator.condition != condition {
-            context.coordinator.condition = condition
-            let scene = SceneBuilder.makeScene(for: condition, hour: hour)
-            view.scene = scene.scene
-            context.coordinator.body = scene.body
-            Self.applyPause(isPaused, to: view)
+            installScene(in: view, coordinator: context.coordinator)
             return
         }
         if context.coordinator.isPaused != isPaused {
-            context.coordinator.isPaused = isPaused
-            Self.applyPause(isPaused, to: view)
+            context.coordinator.applyPause(isPaused, to: view)
         }
         // 止まっている間は位置も動かさない（戻ったときの次の更新で合わせる）
         guard !isPaused else { return }
@@ -141,9 +134,15 @@ private struct CelestialSceneView: UIViewRepresentable {
 
     final class Coordinator {
         var condition: WeatherCondition
-        var isPaused = false
+        private(set) var isPaused = false
         weak var body: SCNNode?     // 天体ノード（位置更新用）
         init(condition: WeatherCondition) { self.condition = condition }
+
+        func applyPause(_ paused: Bool, to view: SCNView) {
+            view.scene?.isPaused = paused
+            view.isPlaying = !paused
+            isPaused = paused
+        }
     }
 }
 
