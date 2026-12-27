@@ -77,8 +77,10 @@ class AppState: ObservableObject {
     @Published var userData: UserData
     /// 今日のタスク一覧。変更のたびに userData 経由で永続化し、同日中の再起動で消えないようにする。
     @Published var dailyTasks: [MyTask] = [] {
-        didSet { persistDailyTasks() }
+        didSet { if !isRestoringTasks { persistDailyTasks() } }
     }
+    private var isRestoringTasks = false
+    private var waitingForNewAccountSetup = false
     
     // MARK: - UI状態管理
     @Published var needsOnboarding: Bool = true
@@ -942,39 +944,49 @@ class AppState: ObservableObject {
 
     /// dailyTasks の変更を userData に写して保存する（didSet から呼ばれる）。
     private func persistDailyTasks() {
+        guard !waitingForNewAccountSetup else { return }
         userData.dailyTasks = dailyTasks
         userData.lastScheduleDate = AppState.dayKey(Date())
-        save()
+        save(tasksChanged: true)
     }
 
-    func save(reloadWidgets: Bool = true) {
-        guard let url = AppState.getSaveURL(appGroupID: appGroupID) else { return }
-        do {
-            let encoded = try JSONEncoder().encode(userData)
-            try encoded.write(to: url, options: .atomic)
-            // アラーム時刻の変更をホーム画面ウィジェットに即反映
-            if reloadWidgets {
-                WidgetCenter.shared.reloadAllTimelines()
+    func save(reloadWidgets: Bool = true, tasksChanged: Bool = false) {
+        guard !waitingForNewAccountSetup, let url = AppState.getSaveURL(appGroupID: appGroupID) else { return }
+        let saved = SharedDataLoader.withWriteAccess(to: url) { file in
+            var snapshot = userData
+            // アラーム設定や朝の集計の保存でも、Siri が完了にしたタスクを巻き戻さない。
+            if !tasksChanged && !needsOnboarding {
+                do {
+                    let latest = try SharedDataLoader.read(from: file)
+                    snapshot.dailyTasks = latest.dailyTasks
+                    snapshot.lastScheduleDate = latest.lastScheduleDate
+                } catch CocoaError.fileReadNoSuchFile {
+                    // 初回保存。読み取りや復号に失敗した既存データには上書きしない。
+                }
             }
-        } catch { debugLog("❌ 保存エラー: \(error)") }
+            try SharedDataLoader.write(snapshot, to: file)
+        }
+        if saved && reloadWidgets { WidgetCenter.shared.reloadAllTimelines() }
     }
-    
+
     static func loadUserData(appGroupID: String) -> UserData? {
-        guard let url = getSaveURL(appGroupID: appGroupID),
-              let data = try? Data(contentsOf: url) else { return nil }
-        return try? JSONDecoder().decode(UserData.self, from: data)
+        guard let url = getSaveURL(appGroupID: appGroupID) else { return nil }
+        return try? SharedDataLoader.read(from: url)
     }
 
     /// Siri/App IntentがApp Groupのタスクを更新した後、フォアグラウンド復帰時に取り込む。
     func reloadSharedUserData() {
-        guard let loaded = AppState.loadUserData(appGroupID: appGroupID) else { return }
+        guard !waitingForNewAccountSetup, let loaded = AppState.loadUserData(appGroupID: appGroupID) else { return }
         userData = loaded
         movementThreshold = loaded.movementThreshold
-        if loaded.lastScheduleDate == AppState.dayKey(Date()) {
-            dailyTasks = loaded.dailyTasks
-        } else {
-            dailyTasks = []
-        }
+        restoreDailyTasks(loaded.lastScheduleDate == AppState.dayKey(Date()) ? loaded.dailyTasks : [])
+    }
+
+    /// 読み直しや初期化で didSet から再保存すると、Siri の変更や削除を巻き戻してしまう。
+    private func restoreDailyTasks(_ tasks: [MyTask]) {
+        isRestoringTasks = true
+        dailyTasks = tasks
+        isRestoringTasks = false
     }
 
     /// サーバ側のサブコレクションと認証ユーザーを一括削除する。
@@ -995,6 +1007,17 @@ class AppState: ObservableObject {
 
     /// アカウント削除時に端末内の全ユーザーデータを消去する
     func resetAllUserData() {
+        // 予約済みの書き込み、遅れて届く検知、画面を閉じたときの保存をすべて無効にする。
+        waitingForNewAccountSetup = true
+        cancelPendingNightSave()
+        sleepSessionStart = nil
+        nightlyMovementCount = 0
+        nightlySnoreCount = 0
+        pendingSleepReportModal = false
+        isSmartAlarmWindow = false
+        smartAlarmTriggered = false
+        sensorManager.stopDetection()
+        soundAnalyzer.stopAnalyzing(saveStats: false)
         cancelMorningAlarm()
         try? AlarmManager.shared.stop(id: snoozeGuardAlarmID)
         try? AlarmManager.shared.cancel(id: snoozeGuardAlarmID)
@@ -1003,14 +1026,16 @@ class AppState: ObservableObject {
         UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [bedtimeReminderID])
         userData = UserData()
         movementThreshold = userData.movementThreshold
-        dailyTasks = []
+        restoreDailyTasks([])
         lastSleepScore = 0
         lastSleepSummary = nil
         lastSleepAdvice = nil
         lastAIGenerationDate = nil
         needsOnboarding = true
         if let url = AppState.getSaveURL(appGroupID: appGroupID) {
-            try? FileManager.default.removeItem(at: url)
+            SharedDataLoader.withWriteAccess(to: url, options: .forDeleting) { file in
+                try FileManager.default.removeItem(at: file)
+            }
         }
     }
     
@@ -1046,16 +1071,32 @@ class AppState: ObservableObject {
             try? await Task.sleep(for: .seconds(45))
             guard let self, !Task.isCancelled else { return }
             self.nightSaveTask = nil
-            self.save(reloadWidgets: false)
+            self.saveNightCounts()
+        }
+    }
+
+    private func cancelPendingNightSave() {
+        nightSaveTask?.cancel()
+        nightSaveTask = nil
+    }
+
+    /// ファイルがない、読めない、別の夜になった場合には古い内容で作り直さない。
+    private func saveNightCounts() {
+        guard let start = sleepSessionStart, let url = AppState.getSaveURL(appGroupID: appGroupID) else { return }
+        SharedDataLoader.withWriteAccess(to: url) { file in
+            var latest = try SharedDataLoader.read(from: file)
+            guard latest.sleepSessionStart == start else { return }
+            latest.nightlyMovementCount = nightlyMovementCount
+            latest.nightlySnoreCount = nightlySnoreCount
+            try SharedDataLoader.write(latest, to: file)
         }
     }
 
     /// まだ書き出していない夜の回数があれば、今すぐ保存する
     func flushPendingNightSave() {
-        guard let task = nightSaveTask else { return }
-        task.cancel()
-        nightSaveTask = nil
-        save(reloadWidgets: false)
+        guard nightSaveTask != nil else { return }
+        cancelPendingNightSave()
+        saveNightCounts()
     }
 
     func handleMovement(_ intensity: Double) {
@@ -1101,6 +1142,7 @@ class AppState: ObservableObject {
             await MainActor.run { self.userData.calendarLinked = false }
         }
         await MainActor.run {
+            self.waitingForNewAccountSetup = false
             self.save()
             withAnimation {
                 self.needsOnboarding = false
@@ -1186,7 +1228,7 @@ class AppState: ObservableObject {
 
     /// 就寝モニタリング開始時に呼ぶ。既にセッション中なら何もしない。
     func startNightSession() {
-        guard sleepSessionStart == nil else { return }
+        guard !needsOnboarding, sleepSessionStart == nil else { return }
         sleepSessionStart = Date()
         nightlySnoreCount = 0
         nightlyMovementCount = 0
@@ -1201,8 +1243,7 @@ class AppState: ObservableObject {
     private func finalizeSleepReport() {
         guard let start = sleepSessionStart else { return }
         // この後すぐ保存するので、待っている分は取り消す
-        nightSaveTask?.cancel()
-        nightSaveTask = nil
+        cancelPendingNightSave()
         let end = Date()
         sleepSessionStart = nil
 

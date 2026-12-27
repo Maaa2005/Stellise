@@ -127,7 +127,8 @@ struct StelliseApp: App {
                         if !appState.isAlarmRinging {
                             await appState.resetNightlyState()
                         }
-                        // センサー開始
+                        // タブ切替後に削除・再設定に移った場合は検知を再開しない。
+                        guard !appState.needsOnboarding, appState.selectedTab == 1 else { return }
                         appState.sensorManager.startDetection(threshold: appState.movementThreshold)
                     }
                 } else {
@@ -150,7 +151,7 @@ struct StelliseApp: App {
                     appState.flushPendingNightSave()
                 }
                 if newPhase == .active {
-                    // 読み直しで、まだ書き出していない回数が古い値に戻らないように先に保存する
+                    // Siri が更新した最新のデータへ夜の回数だけを足してから読み直す
                     appState.flushPendingNightSave()
                     appState.reloadSharedUserData()
                     currentHour = Calendar.current.component(.hour, from: Date())
