@@ -47,8 +47,11 @@ struct StelliseApp: App {
                     LoadingView()
                         .onAppear {
                             checkTimeAndSwitchTab()
-                            Background3DView.preheat()  // 月テクスチャ等を先に生成（初回表示の空白防止）
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+                            let started = Date()
+                            Background3DView.preheat()  // 月テクスチャ等を先に生成（初回表示の空白防止。画像は使い回される）
+                            // 以前は何があっても2秒待っていた。準備が終わったら、ロゴの演出が見える最低1秒で抜ける
+                            let wait = max(0, 1.0 - Date().timeIntervalSince(started))
+                            DispatchQueue.main.asyncAfter(deadline: .now() + wait) {
                                 withAnimation { isLoading = false }
                             }
                         }
