@@ -34,7 +34,7 @@ const IP_DAILY_LIMITS = [
 const IP_DEFAULT_LIMIT = 3000;
 
 /** 今のリクエストの送信元の鍵（stellise_client_key）。handle_api が入れる */
-function current_client_key(?string $set = null): string
+function current_client_key(string|false|null $set = null): string|false
 {
     static $key = '';
     if ($set !== null) {
@@ -43,14 +43,20 @@ function current_client_key(?string $set = null): string
     return $key;
 }
 
-/** 送信元ごとの上限内なら1増やして true。送信元が分からないときは数えない */
-function ip_quota_consume(string $kind): bool
+/** 体験開始時は既にロックした接続を使い、回数と体験の記録を一緒に確定する。 */
+function ip_quota_consume(string $kind, ?PDO $locked = null): bool
 {
     $key = current_client_key();
+    if ($key === false) {
+        return false;
+    }
     if ($key === '') {
         return true;
     }
-    return quota_consume($key, $kind, IP_DAILY_LIMITS[$kind] ?? IP_DEFAULT_LIMIT);
+    $limit = IP_DAILY_LIMITS[$kind] ?? IP_DEFAULT_LIMIT;
+    return $locked === null
+        ? quota_consume($key, $kind, $limit)
+        : quota_consume_locked($locked, $key, $kind, $limit);
 }
 
 function quota_db(): ?PDO
@@ -69,6 +75,7 @@ function quota_db(): ?PDO
         quota_migrate($pdo);
         return $pdo;
     } catch (Throwable $e) {
+        $pdo = null; // 初期化が途中で失敗した接続を再利用しない
         error_log('Stellise quota DB: ' . get_class($e));
         return null;
     }
@@ -94,36 +101,51 @@ function quota_consume(string $uid, string $kind, ?int $limit = null): bool
         return false;
     }
     $limit ??= DAILY_LIMITS[$kind] ?? 100;
-    $day = stellise_today_tokyo();
+    return quota_transaction($pdo, static fn () => quota_consume_locked($pdo, $uid, $kind, $limit)) === true;
+}
+
+/** 読む前に書き込みロックを取る。上限到達（false）とDB障害（null）は区別する。 */
+function quota_transaction(PDO $pdo, callable $work): mixed
+{
+    $started = false;
     try {
-        // BEGIN IMMEDIATE で書き込みロックを先に取り、同時リクエストでの数え漏れを防ぐ
         $pdo->exec('BEGIN IMMEDIATE');
-        $select = $pdo->prepare('SELECT count FROM usage WHERE uid = ? AND day = ? AND kind = ?');
-        $select->execute([$uid, $day, $kind]);
-        $count = (int) ($select->fetchColumn() ?: 0);
-        if ($count >= $limit) {
-            $pdo->exec('COMMIT');
-            error_log("Stellise quota exceeded: kind={$kind}");
-            return false;
-        }
-        $pdo->prepare('INSERT OR REPLACE INTO usage (uid, day, kind, count) VALUES (?, ?, ?, ?)')
-            ->execute([$uid, $day, $kind, $count + 1]);
-        // 古い行は1/50の確率でついでに掃除（cronを使わずにDBを小さく保つ）
-        if (random_int(1, 50) === 1) {
-            $cutoff = (new DateTimeImmutable($day))->modify('-14 days')->format('Y-m-d');
-            $pdo->prepare('DELETE FROM usage WHERE day < ?')->execute([$cutoff]);
-        }
+        $started = true;
+        $result = $work();
         $pdo->exec('COMMIT');
-        return true;
+        return $result;
     } catch (Throwable $e) {
-        // BEGIN を SQL で発行しているので PDO::inTransaction() では判定できない
-        try {
-            $pdo->exec('ROLLBACK');
-        } catch (Throwable) {
+        // SQL での BEGIN は PDO::inTransaction() で判定できない。他の処理のロックは戻さない。
+        if ($started) {
+            try {
+                $pdo->exec('ROLLBACK');
+            } catch (Throwable) {
+            }
         }
         error_log('Stellise quota: ' . get_class($e));
+        return null;
+    }
+}
+
+/** quota_transaction 内専用。DB障害は呼び出し元まで伝え、処理全体を取り消す。 */
+function quota_consume_locked(PDO $pdo, string $uid, string $kind, int $limit): bool
+{
+    $day = stellise_today_tokyo();
+    $select = $pdo->prepare('SELECT count FROM usage WHERE uid = ? AND day = ? AND kind = ?');
+    $select->execute([$uid, $day, $kind]);
+    $count = (int) ($select->fetchColumn() ?: 0);
+    if ($count >= $limit) {
+        error_log("Stellise quota exceeded: kind={$kind}");
         return false;
     }
+    $pdo->prepare('INSERT OR REPLACE INTO usage (uid, day, kind, count) VALUES (?, ?, ?, ?)')
+        ->execute([$uid, $day, $kind, $count + 1]);
+    // 古い行は1/50の確率でついでに掃除（cronを使わずにDBを小さく保つ）
+    if (random_int(1, 50) === 1) {
+        $cutoff = (new DateTimeImmutable($day))->modify('-14 days')->format('Y-m-d');
+        $pdo->prepare('DELETE FROM usage WHERE day < ?')->execute([$cutoff]);
+    }
+    return true;
 }
 
 function quota_forget(string $uid): void

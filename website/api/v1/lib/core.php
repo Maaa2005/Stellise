@@ -207,39 +207,52 @@ function base64url_decode(string $data): string|false
 /**
  * 送信元ごとの回数制限に使う鍵。IP そのものは保存せず、日ごとに変わる鍵付きハッシュにする
  * （翌日には同じ人だと辿れない）。IPv6 は端末ごとにアドレスが変わるので /64 単位でまとめる。
- * 空文字は「分からない」（テストやCLI）で、そのときは制限しない。
+ * 空文字は送信元のないCLIテスト専用。false は送信元を安定して識別できないため拒否。
  */
-function stellise_client_key(string $ip): string
+function stellise_client_key(string $ip): string|false
 {
     if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false) {
         // 先頭64ビット（16桁の16進）だけ使う
         $ip = 'v6:' . substr(bin2hex((string) inet_pton($ip)), 0, 16);
     } elseif (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) === false) {
-        return '';
+        return PHP_SAPI === 'cli' ? '' : false;
     }
-    return 'ip:' . substr(hash_hmac('sha256', stellise_today_tokyo() . '|' . $ip, stellise_secret('ip-hash-key')), 0, 32);
+    $secret = stellise_secret('ip-hash-key');
+    if ($secret === null) {
+        return false;
+    }
+    return 'ip:' . substr(hash_hmac('sha256', stellise_today_tokyo() . '|' . $ip, $secret), 0, 32);
 }
 
-/** データ置き場に、初回だけ作るランダムな秘密（設定ファイルに書かなくてよいもの）。 */
-function stellise_secret(string $name): string
+/** 初回だけ生成し、競合時も全プロセスが共有ファイルから読み直せた値だけを使う。 */
+function stellise_secret(string $name): ?string
 {
     $file = stellise_data_dir() . DIRECTORY_SEPARATOR . 'secret-' . $name;
-    $value = is_file($file) ? trim((string) @file_get_contents($file)) : '';
-    if (strlen($value) >= 32) {
-        return $value;
-    }
-    $value = bin2hex(random_bytes(32));
-    $tmp = $file . '.' . bin2hex(random_bytes(4));
-    if (@file_put_contents($tmp, $value) !== false) {
-        @chmod($tmp, 0600);
-        // 同時に作られても、先に置かれた方を全員が使う
-        if (!@link($tmp, $file)) {
-            $existing = trim((string) @file_get_contents($file));
-            $value = strlen($existing) >= 32 ? $existing : $value;
+    if (!file_exists($file) && !is_link($file) && function_exists('link')) {
+        $value = bin2hex(random_bytes(32));
+        $tmp = $file . '.' . bin2hex(random_bytes(16));
+        $handle = @fopen($tmp, 'xb');
+        if ($handle !== false) {
+            try {
+                if (@chmod($tmp, 0600) && @fwrite($handle, $value) === strlen($value) && @fflush($handle)) {
+                    @link($tmp, $file); // 既存の鍵は上書きしない
+                }
+            } finally {
+                fclose($handle);
+                @unlink($tmp);
+            }
         }
-        @unlink($tmp);
     }
-    return $value;
+    clearstatcache(true, $file);
+    if (is_link($file) || !is_file($file)) {
+        return null;
+    }
+    $raw = @file_get_contents($file);
+    if ($raw === false || strlen($raw) !== @filesize($file)) {
+        return null;
+    }
+    $value = trim($raw);
+    return strlen($value) >= 32 ? $value : null;
 }
 
 /** 小さなファイルキャッシュ（公開鍵・アクセストークン・天気用）。 */
