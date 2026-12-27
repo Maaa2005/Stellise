@@ -22,7 +22,7 @@ source = '\n'.join([
     part(intents, 'struct SharedDataLoader:', 'struct ReadTasksIntent:'),
     'struct CompleteTaskIntent {', perform.replace('some IntentResult', 'IntentResult'), '}',
     'extension AppState {',
-    part(state, 'private static func getSaveURL(', 'func deleteRemoteAccount('),
+    part(state, 'private static func getSaveURL(', '// MARK: - アカウント削除'),
     part(state, 'func resetAllUserData()', 'private func setupSensorLink()'),
     'func activate() { let appState = self; let newPhase = Phase.active', activate, '}}',
     '}',
