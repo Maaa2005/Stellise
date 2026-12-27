@@ -12,8 +12,7 @@ struct SettingsView: View {
     @EnvironmentObject var subscriptionManager: SubscriptionManager
 
     @State private var isShowingRedeemSheet = false
-    @State private var showDeleteAlert = false
-    @State private var isDeletingAccount = false
+    @State private var deletionUID: String?
     @State private var deleteErrorMessage: String?
     @State private var alarmAuthState: AlarmManager.AuthorizationState = .notDetermined
     @State private var micPermission: AVAudioApplication.recordPermission = .undetermined
@@ -106,12 +105,12 @@ struct SettingsView: View {
                     HStack {
                         Text("現在のステータス")
                         Spacer()
-                        Text(subscriptionManager.isPremium ? "プレミアム (有効)" : "無料プラン")
+                        Text(planStatusText)
                             .foregroundStyle(subscriptionManager.isPremium ? .green : .secondary)
                     }
                     
-                    // ★ アップグレードボタン (未加入時のみ表示)
-                    if !subscriptionManager.isPremium {
+                    // ★ アップグレードボタン（未購入なら表示。3朝無料の体験中も買えるようにする）
+                    if !subscriptionManager.isPurchased {
                         ForEach(subscriptionManager.products) { product in
                             Button(action: {
                                 Task {
@@ -199,6 +198,16 @@ struct SettingsView: View {
                 // --- 5. デバッグメニュー ---
                 #if DEBUG
                 Section(header: Text("🛠 デバッグ (本番では非表示)")) {
+                    // 購入がサーバーで Apple の署名検証まで通ったかを確かめる（purchase なら通っている）
+                    HStack {
+                        Text("サーバーの判定")
+                        Spacer()
+                        Text(serverJudgementText)
+                            .foregroundStyle(.secondary)
+                    }
+                    Button("サーバーと再同期") {
+                        Task { await subscriptionManager.updateStatus() }
+                    }
                     Toggle("プレミアム強制ON", isOn: $subscriptionManager.isDebugModeEnabled)
                         .tint(.red)
                         .onChange(of: subscriptionManager.isDebugModeEnabled) { _, _ in
@@ -248,10 +257,14 @@ struct SettingsView: View {
                 // ※「ログアウト」は撤去: 本アプリは匿名アカウントのみでサインイン機能が無いため、
                 //   ログアウトは意味を持たず（データが孤立するだけ）誤解を招く。
                 Section(footer: Text("アカウントを削除すると、これまでの睡眠データや設定がすべて消去され、復元することはできません。")) {
-                    Button(isDeletingAccount ? "削除中…" : "アカウントを完全に削除", role: .destructive) {
-                        showDeleteAlert = true
+                    Button(appState.isDeletingAccount ? "削除中…" : "アカウントを完全に削除", role: .destructive) {
+                        guard let uid = Auth.auth().currentUser?.uid, !uid.isEmpty else {
+                            deleteErrorMessage = "アカウントを確認できません。しばらくしてからもう一度お試しください。"
+                            return
+                        }
+                        deletionUID = uid
                     }
-                    .disabled(isDeletingAccount)
+                    .disabled(appState.isDeletingAccount)
                 }
             }
             .listStyle(.insetGrouped)
@@ -262,12 +275,15 @@ struct SettingsView: View {
                 micPermission = AVAudioApplication.shared.recordPermission
                 calendarStatus = EKEventStore.authorizationStatus(for: .event)
             } // プロモコード入力シート
-            .alert("本当に削除しますか？", isPresented: $showDeleteAlert) {
+            .alert("本当に削除しますか？", isPresented: Binding(
+                get: { deletionUID != nil },
+                set: { if !$0 { deletionUID = nil } }
+            ), presenting: deletionUID) { uid in
                 Button("キャンセル", role: .cancel) { }
                 Button("削除する", role: .destructive) {
-                    deleteAccount()
+                    deleteAccount(for: uid)
                 }
-            } message: {
+            } message: { _ in
                 Text("この操作は取り消せません。\n※サブスクリプションをご利用中の場合は、別途App Storeの設定から解約が必要です。")
             }
             .alert("アカウントを削除できませんでした", isPresented: Binding(
@@ -448,6 +464,25 @@ struct SettingsView: View {
         return parts.isEmpty ? "App Store 表示価格" : parts.joined(separator: "・")
     }
 
+    private var serverJudgementText: String {
+        guard let synced = subscriptionManager.lastServerSync else { return "未接続" }
+        let label: String
+        switch subscriptionManager.serverSource {
+        case "purchase": label = "購入（検証OK）"
+        case "trial": label = "3朝無料"
+        default: label = "無料"
+        }
+        return "\(label)・\(synced.formatted(date: .omitted, time: .shortened))"
+    }
+
+    private var planStatusText: String {
+        if subscriptionManager.isPurchased { return "プレミアム (有効)" }
+        if subscriptionManager.isOnTrial, let end = subscriptionManager.trialEndsAt {
+            return "Pro 無料体験中（\(end.formatted(.dateTime.month().day().hour().minute()))まで）"
+        }
+        return subscriptionManager.isPremium ? "プレミアム (有効)" : "無料プラン"
+    }
+
     private var premiumLegalFooter: some View {
             VStack(alignment: .leading, spacing: 8) {
                 Text("プラン名称: Stellise Pro（月額）")
@@ -459,7 +494,7 @@ struct SettingsView: View {
                     Link("利用規約(EULA)", destination: URL(string: "https://www.apple.com/legal/internet-services/itunes/dev/stdeula/")!)
                         .foregroundStyle(.appAccent)
                     
-                    Link("プライバシーポリシー", destination: URL(string: "https://dusty-jobaria-c70.notion.site/Stellise-3297d70e2c8c80e59cb0c9bd2fb0c008")!)
+                    Link("プライバシーポリシー", destination: URL(string: "https://stellise-app.com/privacy.html")!)
                         .foregroundStyle(.appAccent)
                     
                     Link("サブスクリプションの管理・解約", destination: URL(string: "https://apps.apple.com/account/subscriptions")!)
@@ -474,20 +509,12 @@ struct SettingsView: View {
             .padding(.top, 4)
         }
 
-    private func deleteAccount() {
+    private func deleteAccount(for uid: String) {
         Task {
-            isDeletingAccount = true
-            defer { isDeletingAccount = false }
             do {
-                try await appState.deleteRemoteAccount()
-                try? Auth.auth().signOut()
-                appState.resetAllUserData()
-                appState.needsOnboarding = true
-                // 本アプリは匿名認証専用のため、削除後は別UIDで作り直す。
-                _ = try? await Auth.auth().signInAnonymously()
+                try await appState.deleteAccount(for: uid)
             } catch {
-                deleteErrorMessage = "サーバ側のデータを削除できなかったため、端末内データは残しています。"
-                debugLog("❌ アカウント削除エラー: \(error.localizedDescription)")
+                deleteErrorMessage = "端末内データは残しています。もう一度お試しください。"
             }
         }
     }

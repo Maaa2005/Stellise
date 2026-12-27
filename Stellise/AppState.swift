@@ -70,7 +70,7 @@ class AppState: ObservableObject {
     @Published var isAlarmFinished: Bool = false // ★追加: アラーム完了フラグ
     // 設定
     @Published var sleepSoundManager = SleepSoundManager()
-    private let serverBaseURL = "https://aisleep.pythonanywhere.com"
+    private let serverBaseURL = StelliseAPI.baseURL
     private let appGroupID = "group.com.stellise"
     
     // MARK: - データモデル
@@ -89,6 +89,9 @@ class AppState: ObservableObject {
     // ロード・エラー状態管理
     @Published var isLoading: Bool = false
     @Published var connectionError: Bool = false
+    /// AIの提案が使えず、いつものルーティンで並べた日に出す一言。成功したら nil。
+    /// 以前は黙ってフォールバックしていたため、サーバー停止に誰も気づけなかった（docs/decisions A-4）
+    @Published var taskPlanNotice: String? = nil
     
     // MARK: - タスク実行管理
     @Published var activeTaskID: UUID? = nil
@@ -201,6 +204,14 @@ class AppState: ObservableObject {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "HH:mm"
+        return f
+    }()
+    /// AI に渡す日時。Date.description は UTC（例: 前日 23:10 +0000）になり、
+    /// 朝の予定が夜の時刻として伝わってタスクが全部捨てられていた（2026-12-15 本番で確認）。端末の現地時刻で渡す
+    static let aiDateTimeFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "ja_JP")
+        f.dateFormat = "M月d日 HH:mm"
         return f
     }()
     // ==========================================
@@ -393,8 +404,8 @@ class AppState: ObservableObject {
             let calendarEventsForAI = events.map { event in
                 CalendarEventForAI(
                     title: event.title ?? "予定",
-                    start: event.startDate.description,
-                    end: event.endDate.description
+                    start: AppState.aiDateTimeFormatter.string(from: event.startDate),
+                    end: AppState.aiDateTimeFormatter.string(from: event.endDate)
                 )
             }
             
@@ -407,7 +418,7 @@ class AppState: ObservableObject {
             let departureTimeStrForAI: String
 
             if isBasedOnEvent {
-                departureTimeStrForAI = departureTime.description
+                departureTimeStrForAI = AppState.aiDateTimeFormatter.string(from: departureTime)
             } else {
                 // Geminiに「予定がない」ことを教え込み、起床時間から1時間で完了するタスクのみを生成させる
                 departureTimeStrForAI = "本日は予定なし。出発タスクは不要です。\(AppState.hhmmFormatter.string(from: departureTime))までに完了する約1時間の朝のルーティンを生成してください。"
@@ -440,9 +451,15 @@ class AppState: ObservableObject {
             do {
                 let (data, response) = try await URLSession.shared.data(for: request)
                 
-                guard (response as? HTTPURLResponse)?.statusCode == 200 else {
-                    debugLog("⚠️ サーバーエラー -> フォールバック実行")
-                    generateFallbackTasks(departureTime: departureTime)
+                let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                guard status == 200 else {
+                    debugLog("⚠️ サーバーエラー(\(status)) -> フォールバック実行")
+                    generateFallbackTasks(
+                        departureTime: departureTime,
+                        notice: status == 429
+                            ? "今日のAI提案の回数を使い切ったので、いつもの順番で並べました"
+                            : Self.aiUnavailableNotice
+                    )
                     return
                 }
                 
@@ -450,7 +467,10 @@ class AppState: ObservableObject {
                 
                 if suggestedTasks.isEmpty {
                     debugLog("⚠️ AIが空リストを返却 -> フォールバック実行")
-                    generateFallbackTasks(departureTime: departureTime)
+                    generateFallbackTasks(
+                        departureTime: departureTime,
+                        notice: "AIの提案がうまく作れなかったので、いつもの順番で並べました"
+                    )
                     return
                 }
                 
@@ -462,6 +482,7 @@ class AppState: ObservableObject {
                             self.dailyTasks[i].source = "routine"
                         }
                     }
+                    self.taskPlanNotice = nil
                     debugLog("✅ AIタスク提案を反映しました: \(suggestedTasks.count)件")
                 }
                 
@@ -475,7 +496,10 @@ class AppState: ObservableObject {
     // MARK: - フォールバック機能 (自力生成)
     // ==========================================
     
-    private func generateFallbackTasks(departureTime: Date) {
+    static let aiUnavailableNotice = "AIに繋がらなかったので、いつもの順番で並べました"
+
+    private func generateFallbackTasks(departureTime: Date, notice: String? = AppState.aiUnavailableNotice) {
+        taskPlanNotice = notice
         debugLog("🛡 フォールバック: マスタタスクからスケジュールを自動生成します")
 
         // 初期設定直後などマスタタスクが空でも、生成ボタンが行き止まりにならないよう
@@ -648,14 +672,10 @@ class AppState: ObservableObject {
               let location = targetEvent.location, !location.isEmpty,
               let currentLoc = locationManager.lastKnownLocation else { return }
         
-        let originStr = "\(currentLoc.latitude),\(currentLoc.longitude)"
         var newTravelSeconds: Int? = nil
         
-        if userData.travelMode == "transit" {
-            newTravelSeconds = await fetchTravelTime(origin: originStr, destination: location, mode: "transit", isPremium: true)
-        } else {
-            newTravelSeconds = await MapKitHelper.calculateTravelTime(from: currentLoc, to: location, mode: userData.travelMode)
-        }
+        // 電車も含め、出発までの再計算は端末内の MapKit で行う（Google は日本の電車経路に非対応）
+        newTravelSeconds = await MapKitHelper.calculateTravelTime(from: currentLoc, to: location, mode: userData.travelMode)
         
         guard let travelSeconds = newTravelSeconds else { return }
         let newDepartureDate = targetEvent.startDate.addingTimeInterval(-Double(travelSeconds))
@@ -786,7 +806,10 @@ class AppState: ObservableObject {
     }
     
     func fetchTravelTime(origin: String, destination: String, mode: String, isPremium: Bool) async -> Int {
-        if !isPremium {
+        // 電車は Google Maps の API が日本の経路に対応していない（常に経路不明になる）。
+        // Apple の MapKit は日本の電車の所要時間を出せるので、電車は無料・Pro とも端末内で計算する。
+        // Google は渋滞を反映できる車・徒歩にだけ使う（docs/decisions C-5）
+        if !isPremium || mode == "transit" {
             if let currentLoc = locationManager.lastKnownLocation {
                 if let seconds = await MapKitHelper.calculateTravelTime(from: currentLoc, to: destination, mode: mode) {
                     await MainActor.run {
@@ -804,11 +827,16 @@ class AppState: ObservableObject {
             return 1800
         }
         
-        guard let originEnc = origin.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
-              let destEnc = destination.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) else { return 1800 }
-        
-        let urlString = "\(serverBaseURL)/get_travel_time?origin=\(originEnc)&destination=\(destEnc)&mode=\(mode)"
-        guard let url = URL(string: urlString) else { return 1800 }
+        // .urlQueryAllowed は & や + をエスケープしないため、住所に含まれるとクエリが壊れる。
+        // URLComponents で組み立て、+ も明示的にエスケープする
+        guard var components = URLComponents(string: "\(serverBaseURL)/get_travel_time") else { return 1800 }
+        components.queryItems = [
+            URLQueryItem(name: "origin", value: origin),
+            URLQueryItem(name: "destination", value: destination),
+            URLQueryItem(name: "mode", value: mode),
+        ]
+        components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        guard let url = components.url else { return 1800 }
         
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
@@ -947,18 +975,45 @@ class AppState: ObservableObject {
         }
     }
 
-    /// サーバ側のサブコレクションと認証ユーザーを一括削除する。
-    func deleteRemoteAccount() async throws {
-        guard let user = Auth.auth().currentUser else { return }
-        let token = try await user.getIDToken()
-        guard let url = URL(string: "\(serverBaseURL)/delete_account") else {
-            throw URLError(.badURL)
+    // MARK: - アカウント削除
+    @Published private(set) var isDeletingAccount = false
+    private var pendingSignOutUID: String?
+
+    /// 確認画面を開いた時のアカウントだけを対象にする。画面が開き直されても二重送信しない。
+    func deleteAccount(for uid: String) async throws {
+        let auth = Auth.auth()
+        guard !isDeletingAccount else { throw URLError(.cancelled) }
+        guard !uid.isEmpty, auth.currentUser?.uid == uid else { throw URLError(.userAuthenticationRequired) }
+        isDeletingAccount = true
+        defer { isDeletingAccount = false }
+
+        // サーバーで削除済みならトークンを再取得できないことがある。
+        // サインアウトだけ失敗した場合、同じUIDで再確認した時に限りそこから再開する。
+        if pendingSignOutUID != uid {
+            pendingSignOutUID = nil
+            try await deleteRemoteAccount(for: uid)
+            guard auth.currentUser?.uid == uid else { throw URLError(.userAuthenticationRequired) }
+            pendingSignOutUID = uid
         }
-        var request = URLRequest(url: url)
-        request.httpMethod = "DELETE"
-        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        let (_, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+        try Task.checkCancellation()
+        try auth.signOut()
+        guard auth.currentUser == nil else { throw URLError(.userAuthenticationRequired) }
+        pendingSignOutUID = nil
+        resetAllUserData()
+        // 削除が完了してから、従来どおり次の利用のために匿名認証する。
+        _ = try? await auth.signInAnonymously()
+    }
+
+    private func deleteRemoteAccount(for uid: String) async throws {
+        struct DeletionResponse: Decodable { let status: String }
+        guard var request = await StelliseAPI.authorizedRequest(path: "/delete_account", method: "DELETE", for: uid),
+              Auth.auth().currentUser?.uid == uid else { throw URLError(.userAuthenticationRequired) }
+        // 複数の保存先の削除を待つため、従来の URLRequest の待ち時間を保つ。
+        request.timeoutInterval = 60
+        try Task.checkCancellation()
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse, http.url == request.url, http.statusCode == 200,
+              try JSONDecoder().decode(DeletionResponse.self, from: data).status == "deleted" else {
             throw URLError(.badServerResponse)
         }
     }

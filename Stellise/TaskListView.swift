@@ -170,6 +170,9 @@ private struct TaskRow: View {
                     Text(task.title)
                         .font(.system(.body, design: .rounded, weight: .semibold))
                         .foregroundStyle(.white)
+                        // 行は rowHeight 間隔の固定配置なので、長いタイトルで行が伸びて下と重ならないよう2行までに収める
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.8)
                     Text(task.duration)
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.white.opacity(0.6))
@@ -208,9 +211,12 @@ private struct TaskRow: View {
                     .contentShape(Circle())
                     // ドラッグにならない軽いタップが親の完了Buttonへ抜けて誤完了しないよう、ここで吸収する
                     .onTapGesture {}
-                    .gesture(dragGesture)
+                    // 一覧は ScrollView 内にあるため、ハンドル上のドラッグはスクロールより並び替えを優先する
+                    .highPriorityGesture(dragGesture)
             }
-            .padding(16)
+            .padding(.horizontal, 16)
+            // rowHeight(88) - 行間(12)。タイトルが2行でも高さを変えない
+            .frame(height: 76)
             .background(.ultraThinMaterial)
             .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
             .overlay(

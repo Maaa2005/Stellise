@@ -98,14 +98,14 @@ struct CalendarLinkView: View {
                 }
             }
         }
-        .navigationDestination(isPresented: $navigateNext) { PremiumIntroView() }
+        .navigationDestination(isPresented: $navigateNext) { PremiumIntroView(context: .onboarding) }
         .navigationBarBackButtonHidden(true)
         .toolbarBackground(.hidden, for: .navigationBar)
         .sheet(isPresented: $isShowingTerms) {
-            SafariView(url: URL(string: "https://dusty-jobaria-c70.notion.site/Stellise-3297d70e2c8c80569a9ecd81dfe84d11?source=copy_link")!)
+            SafariView(url: URL(string: "https://stellise-app.com/terms.html")!)
         }
         .sheet(isPresented: $isShowingPrivacyPolicy) {
-            SafariView(url: URL(string: "https://dusty-jobaria-c70.notion.site/Stellise-3297d70e2c8c80e59cb0c9bd2fb0c008")!)
+            SafariView(url: URL(string: "https://stellise-app.com/privacy.html")!)
         }
     }
 
