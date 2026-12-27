@@ -440,12 +440,11 @@ class AppState: ObservableObject {
                 return
             }
             
-            var request = URLRequest(url: url)
-            request.httpMethod = "POST"
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            if let token = await getAuthToken() {
-                request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            guard var request = await StelliseAPI.authorizedRequest(url: url, method: "POST") else {
+                if !Task.isCancelled { generateFallbackTasks(departureTime: departureTime) }
+                return
             }
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = httpBody
             
             do {
@@ -800,11 +799,6 @@ class AppState: ObservableObject {
     // ==========================================
     // MARK: - API通信 (天気・交通)
     // ==========================================
-    private func getAuthToken() async -> String? {
-        guard let user = Auth.auth().currentUser else { return nil }
-        return try? await user.getIDToken()
-    }
-    
     func fetchTravelTime(origin: String, destination: String, mode: String, isPremium: Bool) async -> Int {
         // 電車は Google Maps の API が日本の経路に対応していない（常に経路不明になる）。
         // Apple の MapKit は日本の電車の所要時間を出せるので、電車は無料・Pro とも端末内で計算する。
@@ -836,11 +830,8 @@ class AppState: ObservableObject {
             URLQueryItem(name: "mode", value: mode),
         ]
         components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
-        guard let url = components.url else { return 1800 }
-        
-        var request = URLRequest(url: url)
-        request.httpMethod = "GET"
-        if let token = await getAuthToken() { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        guard let url = components.url,
+              let request = await StelliseAPI.authorizedRequest(url: url) else { return 1800 }
         
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
@@ -861,13 +852,8 @@ class AppState: ObservableObject {
     func fetchWeatherForCurrentLocation() async {
         guard let loc = locationManager.lastKnownLocation else { return }
         let urlString = "\(serverBaseURL)/get_weather?lat=\(loc.latitude)&lon=\(loc.longitude)"
-        guard let url = URL(string: urlString) else { return }
-
-        // サーバ側で全エンドポイント認証必須にしているため、天気にもトークンを付ける
-        var request = URLRequest(url: url)
-        if let token = await getAuthToken() {
-            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        }
+        guard let url = URL(string: urlString),
+              let request = await StelliseAPI.authorizedRequest(url: url) else { return }
 
         do {
             let (data, _) = try await URLSession.shared.data(for: request)
@@ -904,8 +890,10 @@ class AppState: ObservableObject {
                                     self.backgroundImageName = "bg_cloudy"
                                     self.weatherIconName = "weather_cloudy" // ※曇りの画像名に合わせてください
                                 } else if iconCode.contains("13") {
+                                    // 雪の画像は用意がないので、昼も SF Symbols を使う（以前は存在しない画像名で空白になっていた）
                                     self.backgroundImageName = "bg_cloudy"
-                                    self.weatherIconName = "weather_snow" // ※雪の画像名に合わせてください
+                                    self.isWeatherIconSystem = true
+                                    self.weatherIconName = "snowflake"
                                 } else {
                                     self.backgroundImageName = "bg_sunny"
                                     self.weatherIconName = "weather_sunny" // ※晴れの画像名

@@ -9,14 +9,37 @@ enum StelliseAPI {
 
     static func authorizedRequest(path: String, method: String = "GET", for uid: String) async -> URLRequest? {
         guard let url = URL(string: baseURL + path),
-              let user = Auth.auth().currentUser, user.uid == uid,
+              var request = await authorizedRequest(url: url, method: method, for: uid) else { return nil }
+        request.timeoutInterval = 20
+        return request
+    }
+
+    /// 初回の匿名サインインを待つ。認証に失敗したときや、取得中に利用者が変わったときは送信しない。
+    static func authorizedRequest(url: URL, method: String = "GET", for uid: String? = nil) async -> URLRequest? {
+        guard url.absoluteString.hasPrefix(baseURL + "/"),
+              let user = await waitForSignedInUser(), !user.uid.isEmpty, uid == nil || uid == user.uid,
               let token = try? await user.getIDToken(), !token.isEmpty,
-              Auth.auth().currentUser?.uid == uid else { return nil }
+              token.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+              !Task.isCancelled, Auth.auth().currentUser?.uid == user.uid else { return nil }
         var request = URLRequest(url: url)
         request.httpMethod = method
-        request.timeoutInterval = 20
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         return request
+    }
+
+    static func waitForSignedInUser(timeout: TimeInterval = 10) async -> User? {
+        guard !Task.isCancelled else { return nil }
+        if let user = Auth.auth().currentUser { return user }
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(timeout)
+        while clock.now < deadline {
+            do {
+                try await clock.sleep(until: min(deadline, clock.now + .milliseconds(200)))
+            } catch { return nil }
+            guard !Task.isCancelled, clock.now < deadline else { return nil }
+            if let user = Auth.auth().currentUser { return user }
+        }
+        return nil
     }
 }
 
@@ -61,8 +84,12 @@ class SubscriptionManager: ObservableObject {
     @Published var showTrialEndedOffer: Bool = false
     @Published var products: [Product] = []
     
-    // デバッグ用フラグ
+    // デバッグ用フラグ（設定のデバッグ欄から切り替える）。本番ビルドでは常に false で、切り替える手段もない
+    #if DEBUG
     @Published var isDebugModeEnabled: Bool = false
+    #else
+    let isDebugModeEnabled = false
+    #endif
 
     var isOnTrial: Bool { !isPurchased && serverSource == "trial" }
 
@@ -161,13 +188,17 @@ class SubscriptionManager: ObservableObject {
     func updateStatus() async {
         revision &+= 1
         let started = revision
-        let uid = Auth.auth().currentUser?.uid
+        var uid = Auth.auth().currentUser?.uid
         if access?.uid != uid {
             expiryTask?.cancel()
-            access = uid.map { Access(uid: $0) }
+            access = nil
             showTrialEndedOffer = false
         }
-        guard let uid else { return }
+        // 前の利用者の権利は待つ前に失効。待機中に新しい同期が始まったら、そちらに任せる。
+        if uid == nil { uid = await StelliseAPI.waitForSignedInUser()?.uid }
+        guard let uid, !uid.isEmpty, !Task.isCancelled, revision == started,
+              Auth.auth().currentUser?.uid == uid else { return }
+        if access == nil { access = Access(uid: uid) }
         var storeExpiry: Date?
         var signedTransactions: [String] = []
         var complete = true
