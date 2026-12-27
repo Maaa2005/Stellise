@@ -52,9 +52,10 @@ for (const [label, content] of [["欠落", null], ["破損", "not a certificate"
   }
 }
 
-test("アプリ用 API を配らない cloud は証明書なしで作れる", async t => {
+test("通常のビルドでも証明書を確認し、欠落時は生成しない", async t => {
   const root = await fixture(t);
   const result = run(root, "website/build.mjs");
-  assert.equal(result.status, 0, result.stderr);
-  assert.ok(!(await readdir(join(root, "dist"))).includes("api"));
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /AppleRootCA-G3\.pem/);
+  assert.ok(!(await readdir(root)).includes("dist"));
 });
