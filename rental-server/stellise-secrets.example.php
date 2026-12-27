@@ -18,4 +18,7 @@ return [
     // 'firebase_service_account_path' => '/home/アカウント名/stellise-service-account.json',
     // 利用回数DBとキャッシュの置き場所。未指定なら同じ場所の stellise-data/
     // 'data_dir' => '/home/アカウント名/stellise-data',
+    // 継続率の集計（/api/v1/stats）を見るための合言葉。長いランダムな文字列にする（openssl rand -hex 32）。
+    // 空のままなら /stats は常に 404
+    'admin_token' => '',
 ];

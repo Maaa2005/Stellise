@@ -16,6 +16,7 @@ struct SettingsView: View {
     @State private var deleteErrorMessage: String?
     @State private var alarmAuthState: AlarmManager.AuthorizationState = .notDetermined
     @State private var micPermission: AVAudioApplication.recordPermission = .undetermined
+    @Environment(\.scenePhase) private var scenePhase
     @State private var calendarStatus: EKAuthorizationStatus = .notDetermined
     
     var body: some View {
@@ -181,16 +182,28 @@ struct SettingsView: View {
                         }
                     }
 
-                    permissionRow(
-                        icon: "calendar",
-                        title: "カレンダー",
-                        statusText: calendarStatusText,
-                        color: calendarStatusColor,
-                        state: calendarPermState
-                    ) {
-                        Task {
-                            _ = await appState.calendarManager.requestAccess()
-                            calendarStatus = EKEventStore.authorizationStatus(for: .event)
+                    if calendarStatus == .fullAccess {
+                        // iOS の許可が残っていても、アプリで明示的に連携するまでは使わない。
+                        Toggle("カレンダー連携", isOn: Binding(
+                            get: { appState.userData.calendarLinked },
+                            set: { linked in
+                                if linked { appState.linkAuthorizedCalendar() }
+                                else { appState.unlinkCalendar() }
+                            }
+                        ))
+                        .tint(.appAccent)
+                    } else {
+                        permissionRow(
+                            icon: "calendar",
+                            title: "カレンダー",
+                            statusText: calendarStatusText,
+                            color: calendarStatusColor,
+                            state: calendarPermState
+                        ) {
+                            Task {
+                                await appState.requestCalendarLink()
+                                calendarStatus = EKEventStore.authorizationStatus(for: .event)
+                            }
                         }
                     }
                 }
@@ -208,6 +221,12 @@ struct SettingsView: View {
                     Button("サーバーと再同期") {
                         Task { await subscriptionManager.updateStatus() }
                     }
+                    // 7日待たずにお祝いまで確かめる。6つにしてから朝のタスクを全部終えると7つ目がつく
+                    Button("7日チャレンジ：印を6つにする") { MorningChallenge.shared.debugSetMarks(6) }
+                    Button("7日チャレンジ：リセット") { MorningChallenge.shared.restart() }
+                    // 初期設定の直後に出す「明日の朝の段取り」と、朝の画面の案内を確かめる
+                    Button("初回の段取り画面を出す") { appState.showFirstPlanPreview = true }
+                    Button("朝の画面の案内をもう一度出す") { UserDefaults.standard.set(false, forKey: "didDismissMorningHint") }
                     Toggle("プレミアム強制ON", isOn: $subscriptionManager.isDebugModeEnabled)
                         .tint(.red)
                         .onChange(of: subscriptionManager.isDebugModeEnabled) { _, _ in
@@ -275,6 +294,9 @@ struct SettingsView: View {
                 micPermission = AVAudioApplication.shared.recordPermission
                 calendarStatus = EKEventStore.authorizationStatus(for: .event)
             } // プロモコード入力シート
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active { calendarStatus = EKEventStore.authorizationStatus(for: .event) }
+            }
             .alert("本当に削除しますか？", isPresented: Binding(
                 get: { deletionUID != nil },
                 set: { if !$0 { deletionUID = nil } }

@@ -8,8 +8,14 @@ set -euo pipefail
          api { print } api && /^}/ { exit }' Stellise/SubscriptionManager.swift
     printf '%s\n' '@MainActor final class AppState {' \
         '    let serverBaseURL = StelliseAPI.baseURL' \
-        '    var needsOnboarding = false' \
-        '    func resetAllUserData() { events.append("reset"); needsOnboarding = true }'
+        '    struct UserData { var hasConsented = true }' '    var userData = UserData()' \
+        '    var needsOnboarding = false, reminders = true, invalidations = 0' \
+        '    func invalidateSchedule() { invalidations += 1 }' \
+        '    func clearBedtimeReminders() { reminders = false }' \
+        '    func scheduleBedtimeReminder() { reminders = true }' \
+        '    func resetAllUserData() { events.append("reset"); needsOnboarding = true; userData.hasConsented = false }'
+    awk '/^    private var accountID =/ { consent=1 }
+         consent { print } /^    var canUseApp:/ { exit }' Stellise/AppState.swift
     awk '/^    @Published private\(set\) var isDeletingAccount|^    func deleteRemoteAccount\(/ { deletion=1 }
          /^    (private )?func resetAllUserData\(/ { exit } deletion { print }' Stellise/AppState.swift
     printf '%s\n' '}' '@MainActor final class SettingsView {' \

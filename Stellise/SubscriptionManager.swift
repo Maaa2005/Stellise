@@ -8,7 +8,7 @@ enum StelliseAPI {
     static let baseURL = "https://stellise-app.com/api/v1"
 
     static func authorizedRequest(path: String, method: String = "GET", for uid: String) async -> URLRequest? {
-        guard let url = URL(string: baseURL + path),
+        guard !uid.isEmpty, let url = URL(string: baseURL + path),
               let user = Auth.auth().currentUser, user.uid == uid,
               let token = try? await user.getIDToken(), !token.isEmpty,
               Auth.auth().currentUser?.uid == uid else { return nil }
@@ -32,6 +32,7 @@ enum ProductID: String, CaseIterable {
 class SubscriptionManager: ObservableObject {
     private struct Access {
         let uid: String
+        let session: UUID
         var storeExpiresAt: Date?
         var server: EntitlementResponse?
         var lastSync: Date?
@@ -39,7 +40,8 @@ class SubscriptionManager: ObservableObject {
 
     @Published private var access: Access?
     private var currentAccess: Access? {
-        guard let access, access.uid == Auth.auth().currentUser?.uid else { return nil }
+        guard let access, access.session == appState?.consentSession,
+              access.uid == Auth.auth().currentUser?.uid else { return nil }
         return access
     }
 
@@ -67,6 +69,7 @@ class SubscriptionManager: ObservableObject {
     var isOnTrial: Bool { !isPurchased && serverSource == "trial" }
 
     private static let trialEndOfferShownKey = "trialEndOfferShown"
+    private weak var appState: AppState?
     private var revision: UInt64 = 0
     private var expiryTask: Task<Void, Never>?
     private var authListener: AuthStateDidChangeListenerHandle?
@@ -77,15 +80,38 @@ class SubscriptionManager: ObservableObject {
     init() {
         // ★ 審査通過の絶対条件: アプリ起動時からバックグラウンドでトランザクションを監視する
         updateListenerTask = listenForTransactions()
-        
-        Task {
-            await loadProducts()
-            await updateStatus()
+    }
+
+    // StoreKit の監視は起動時から続け、匿名認証・サーバー同期は同意後にだけ開始する。
+    func consentChanged(_ state: AppState) {
+        appState = state
+        if let authListener { Auth.auth().removeStateDidChangeListener(authListener) }
+        authListener = nil
+        let session = state.consentSession
+        if session == nil || access?.session != session {
+            revision &+= 1
+            expiryTask?.cancel()
+            access = nil
+            showTrialEndedOffer = false
         }
-        // 初回起動は匿名サインインが終わる前に updateStatus が走るので、サインイン後にもう一度同期する
+        guard let session else { return }
         authListener = Auth.auth().addStateDidChangeListener { [weak self] _, _ in
             // サインアウト時も古い権利と同期中の応答を無効にする。
-            Task { @MainActor in await self?.updateStatus() }
+            Task { @MainActor in
+                guard let self, self.appState?.consentSession == session else { return }
+                await self.updateStatus()
+            }
+        }
+        if Auth.auth().currentUser == nil {
+            Auth.auth().signInAnonymously { _, error in
+                if error != nil { debugLog("匿名サインイン失敗") }
+            }
+        }
+        Task {
+            guard state.consentSession == session else { return }
+            await loadProducts()
+            guard state.consentSession == session else { return }
+            await updateStatus()
         }
     }
     
@@ -134,13 +160,19 @@ class SubscriptionManager: ObservableObject {
     
     /// ユーザーが購入ボタンを押した時の処理
     func purchase(_ product: Product) async {
+        guard let session = appState?.consentSession else { return }
+        let uid = Auth.auth().currentUser?.uid
         do {
             let result = try await product.purchase()
             switch result {
             case .success(let verification):
                 let transaction = try checkVerified(verification)
                 await transaction.finish()
+                guard appState?.consentSession == session, Auth.auth().currentUser?.uid == uid else { return }
                 await updateStatus()
+                if appState?.consentSession == session, Auth.auth().currentUser?.uid == uid {
+                    EventTracker.shared.track(.purchased)
+                }
                 
             case .userCancelled, .pending:
                 debugLog("購入がキャンセルされたか、保留中です")
@@ -159,12 +191,13 @@ class SubscriptionManager: ObservableObject {
     
     /// 現在プレミアムプランが有効かどうかを確認する
     func updateStatus() async {
+        guard let session = appState?.consentSession, !Task.isCancelled else { return }
         revision &+= 1
         let started = revision
         let uid = Auth.auth().currentUser?.uid
-        if access?.uid != uid {
+        if access?.uid != uid || access?.session != session {
             expiryTask?.cancel()
-            access = uid.map { Access(uid: $0) }
+            access = uid.map { Access(uid: $0, session: session) }
             showTrialEndedOffer = false
         }
         guard let uid else { return }

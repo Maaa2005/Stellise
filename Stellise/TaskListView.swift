@@ -4,6 +4,8 @@ import SwiftUI
 /// タップで完了・ドラッグハンドルで並び替えできるようにしてある。
 struct TaskListView: View {
     @EnvironmentObject var appState: AppState
+    /// タスクを完了にしてよいか。二度寝防止の間は false を返し、先に起きた確認を出す
+    var canComplete: () -> Bool = { true }
     var onFeedbackGood: (MyTask) -> Void
     var onFeedbackBad: (MyTask) -> Void
 
@@ -41,6 +43,7 @@ struct TaskListView: View {
                         task: task,
                         isDragging: isDragging,
                         dragGesture: dragGesture(for: task),
+                        canComplete: canComplete,
                         onComplete: { complete(task) },
                         onFeedbackGood: { onFeedbackGood(task) },
                         onFeedbackBad: { onFeedbackBad(task) }
@@ -62,7 +65,13 @@ struct TaskListView: View {
         }
         .onAppear { syncOrder() }
         .onChange(of: appState.dailyTasks) { _, _ in
-            guard draggingTaskID == nil else { return }
+            if draggingTaskID != nil {
+                // ドラッグ中の連携解除・再生成で古い予定の行を戻さない。
+                guard !canCommitOrder else { return }
+                draggingTaskID = nil
+                dragStartOrder = []
+                dragOffsetY = 0
+            }
             syncOrder()
         }
     }
@@ -113,7 +122,13 @@ struct TaskListView: View {
         )
     }
 
+    private var canCommitOrder: Bool {
+        let current = appState.dailyTasks.filter { !$0.isCompleted }.map(\.id)
+        return Set(current) == Set(orderedTasks.map(\.id))
+    }
+
     private func commitOrder() {
+        guard canCommitOrder else { syncOrder(); return }
         var reordered = orderedTasks
         reordered.append(contentsOf: appState.dailyTasks.filter { $0.isCompleted })
         appState.dailyTasks = reordered
@@ -133,6 +148,7 @@ private struct TaskRow: View {
     let task: MyTask
     let isDragging: Bool
     let dragGesture: AnyGesture<DragGesture.Value>
+    var canComplete: () -> Bool
     var onComplete: () -> Void
     var onFeedbackGood: () -> Void
     var onFeedbackBad: () -> Void
@@ -144,7 +160,7 @@ private struct TaskRow: View {
 
     var body: some View {
         Button {
-            guard !isCompleting else { return }
+            guard !isCompleting, canComplete() else { return }
             isCompleting = true
             UINotificationFeedbackGenerator().notificationOccurred(.success)
             withAnimation(.easeOut(duration: 0.3)) {

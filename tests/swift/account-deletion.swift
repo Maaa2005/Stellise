@@ -1,6 +1,10 @@
 // bash tests/swift/account-deletion.sh で製品の削除処理と一緒に実行する。
 var events: [String] = []
 func debugLog(_ message: String) {}
+final class EventTracker {
+    static let shared = EventTracker()
+    var deletionPending = false
+}
 
 struct User {
     let uid: String
@@ -37,7 +41,8 @@ final class URLSession {
     var duringRequest: (() async -> Void)?
     func data(for request: URLRequest) async throws -> (Data, URLResponse) {
         check(request.url?.absoluteString == "https://fixture.invalid/api/v1/delete_account" &&
-              request.httpMethod == "DELETE" && request.value(forHTTPHeaderField: "Authorization") == "Bearer fixture",
+              request.httpMethod == "DELETE" && request.timeoutInterval == 60 &&
+              request.value(forHTTPHeaderField: "Authorization") == "Bearer fixture",
               "authenticated DELETE")
         events.append("request")
         await duringRequest?()
@@ -72,7 +77,15 @@ view.retained([], "authentication lost after confirmation must not clear local d
 view.deleteErrorMessage = nil
 view.open()
 check(view.deletionUID == nil && view.deleteErrorMessage != nil, "cannot start while signed out")
+auth.currentUser = User(uid: "")
+view.deleteErrorMessage = nil
+view.open()
+check(view.deletionUID == nil && view.deleteErrorMessage != nil, "cannot start with an empty UID")
 auth.currentUser = a
+view.appState.userData.hasConsented = false
+await view.finish()
+view.retained([], "cannot delete without consent")
+view.appState.userData.hasConsented = true
 view.open()
 check(view.deletionUID == "A" && events.isEmpty, "opening the dialog does not delete anything")
 auth.currentUser = b
@@ -94,8 +107,14 @@ for (code, payload) in [(0, deleted), (199, deleted), (202, deleted), (204, ""),
     events = []
     http.status = code
     http.body = payload
+    let session = view.appState.consentSession
+    let invalidations = view.appState.invalidations
     await view.finish()
     view.retained(["request"], "unconfirmed deletion: \(code), \(payload)")
+    check(view.appState.canUseApp && view.appState.reminders && !view.appState.isDeletingAccount &&
+          !EventTracker.shared.deletionPending &&
+          view.appState.invalidations == invalidations + 1 && view.appState.consentSession != session,
+          "failed deletion restores reminders without reviving stale requests")
 }
 http.body = deleted
 http.redirect = true
@@ -115,13 +134,17 @@ events = []
 auth.currentUser = a
 http.duringRequest = {
     http.duringRequest = nil
+    check(view.appState.isDeletingAccount && !view.appState.canUseApp && !view.appState.reminders &&
+          view.appState.consentSession == nil && EventTracker.shared.deletionPending,
+          "suspend data access, tracking and notifications throughout deletion")
     let second = SettingsView(view.appState)
     await second.finish()
     second.retained(["request"], "second confirmation while deletion is in flight")
 }
 await view.finish()
-check(view.deleteErrorMessage == nil && view.appState.needsOnboarding &&
-      events == ["request", "signOut", "reset", "newUser"], "successful retry resets once, only after confirmation")
+check(view.deleteErrorMessage == nil && view.appState.needsOnboarding && !view.appState.isDeletingAccount &&
+      auth.currentUser == nil && view.appState.consentSession == nil && !view.appState.reminders &&
+      events == ["request", "signOut", "reset"], "confirmed deletion resets once and waits for fresh consent before sign-in")
 
 let retry = SettingsView(AppState())
 events = []
@@ -129,12 +152,17 @@ auth.currentUser = a
 auth.signOutFails = true
 await retry.finish()
 retry.retained(["request", "signOut"], "sign-out failure")
+check(!retry.appState.isDeletingAccount && !retry.appState.canUseApp && !retry.appState.reminders &&
+      retry.appState.consentSession == nil && EventTracker.shared.deletionPending,
+      "remote deletion confirmed: allow retry but never resume syncing a deleted UID")
 auth.signOutFails = false
 auth.currentUser = b
 await retry.finish()
 retry.retained(["request", "signOut"], "retry must not sign out a different user")
 auth.currentUser = User(uid: "A", token: nil)
 await retry.finish()
-check(retry.deleteErrorMessage == nil && retry.appState.needsOnboarding &&
-      events == ["request", "signOut", "signOut", "reset", "newUser"], "retry sign-out for the confirmed UID without another DELETE")
+check(retry.deleteErrorMessage == nil && retry.appState.needsOnboarding && !retry.appState.isDeletingAccount &&
+      auth.currentUser == nil && retry.appState.consentSession == nil && !retry.appState.reminders &&
+      !EventTracker.shared.deletionPending &&
+      events == ["request", "signOut", "signOut", "reset"], "retry sign-out for the confirmed UID without another DELETE or sign-in")
 print("\(checks) account deletion checks passed")

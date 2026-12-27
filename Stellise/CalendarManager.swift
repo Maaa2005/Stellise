@@ -1,9 +1,11 @@
 import Foundation
 import EventKit
 
-class CalendarManager {
-    
-    let eventStore = EKEventStore()
+@MainActor
+final class CalendarManager {
+    private lazy var eventStore = EKEventStore()
+
+    var hasFullAccess: Bool { EKEventStore.authorizationStatus(for: .event) == .fullAccess }
 
     // 1. ユーザーに「アクセス許可」をリクエストする関数
     func requestAccess() async -> Bool {
@@ -31,20 +33,8 @@ class CalendarManager {
     }
     
     // 2. 「今日」と「明日」のイベントを取得する関数
-    func fetchTodayAndTomorrowEvents() async -> [EKEvent] {
-        
-        // ★★★ 修正 (iOS 17 Deprecation 対策) ★★★
-        // 古い .authorized の代わりに .fullAccess をチェックします
-        let status = EKEventStore.authorizationStatus(for: .event)
-        
-        guard status == .fullAccess else {
-            debugLog("【CalendarManager】カレンダーのフルアクセス許可がありません。イベントを取得できません。")
-            if status == .writeOnly {
-                 debugLog("【CalendarManager】書き込み専用アクセスのみ許可されています。読み取りはできません。")
-            }
-            return [] // 許可がない場合は空の配列を返す
-        }
-        // ★★★ 修正ここまで ★★★
+    func fetchTodayAndTomorrowEvents(linked: Bool) -> [EKEvent] {
+        guard linked, hasFullAccess else { return [] }
         
         // 取得するカレンダー（デバイス上のすべてのカレンダー）
         let calendars = eventStore.calendars(for: .event)
@@ -61,5 +51,17 @@ class CalendarManager {
         
         debugLog("【CalendarManager】\(events.count)件のイベントを取得しました。")
         return events
+    }
+
+    /// その日の、ある時刻より後に始まる最初の予定（終日の予定は除く）。夜の「明日の作戦」通知に使う
+    func firstTimedEvent(on day: Date, after time: Date, linked: Bool) -> EKEvent? {
+        guard linked, hasFullAccess else { return nil }
+        let calendar = Calendar.current
+        let startOfDay = calendar.startOfDay(for: day)
+        guard let endOfDay = calendar.date(byAdding: .day, value: 1, to: startOfDay) else { return nil }
+        let predicate = eventStore.predicateForEvents(withStart: startOfDay, end: endOfDay, calendars: nil)
+        return eventStore.events(matching: predicate)
+            .filter { !$0.isAllDay && $0.startDate >= time }
+            .min { $0.startDate < $1.startDate }
     }
 }

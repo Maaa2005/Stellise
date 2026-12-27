@@ -6,6 +6,7 @@ $lib = dirname(__DIR__, 2) . '/website/api/v1/lib';
 require $lib . '/core.php';
 require $lib . '/firebase.php';
 require $lib . '/quota.php';
+require $lib . '/events.php';
 require $lib . '/handlers.php';
 
 function check(bool $ok, string $label): void
@@ -18,7 +19,7 @@ function check(bool $ok, string $label): void
 function rows(PDO $pdo, string $uid): array
 {
     $rows = [];
-    foreach (['usage', 'entitlements', 'purchase_claims'] as $table) {
+    foreach (['usage', 'entitlements', 'purchase_claims', 'events'] as $table) {
         $query = $pdo->prepare("SELECT * FROM {$table} WHERE uid = ?");
         $query->execute([$uid]);
         $rows[$table] = $query->fetchAll(PDO::FETCH_ASSOC);
@@ -48,6 +49,7 @@ try {
         $pdo->prepare('INSERT INTO entitlements VALUES (?, ?, ?, ?, ?, ?)')
             ->execute([$uid, $now - 1000, $now - 1, $now + 100, PRO_PRODUCT_IDS[0], $now - 10]);
         $pdo->prepare('INSERT INTO purchase_claims VALUES (?, ?)')->execute(['test-purchase', $uid]);
+        $pdo->prepare('INSERT INTO events VALUES (?, ?, ?, ?)')->execute([$uid, 'app_open', '2027-01-15', 1]);
     }
     $a = rows($pdo, 'A');
     $b = rows($pdo, 'B');
@@ -77,7 +79,7 @@ try {
     $responses = [
         '/sleep_logs?' => [200, '{}'], ':commit' => [200, '{}'], 'accounts:delete' => [200, '{}'],
     ];
-    $empty = ['usage' => [], 'entitlements' => [], 'purchase_claims' => []];
+    $empty = ['usage' => [], 'entitlements' => [], 'purchase_claims' => [], 'events' => []];
     $GLOBALS['stellise_http'] = static function (string $method, string $url) use (&$calls, &$responses, $pdo, $empty): array {
         check(!$pdo->inTransaction(), 'no DB lock while calling Firebase');
         foreach ($responses as $path => [$status, $body]) {
@@ -102,7 +104,7 @@ try {
     check($delete()->status === 500 && rows($pdo, 'A') === $a, 'Firestore failure');
     $responses[':commit'] = [200, '{}'];
     $pdo->exec("CREATE TRIGGER fail_last BEFORE DELETE ON purchase_claims BEGIN SELECT RAISE(ABORT, 'fixture'); END");
-    check($delete()->status === 503 && rows($pdo, 'A') === $a, 'last DELETE fails: roll back all three tables');
+    check($delete()->status === 503 && rows($pdo, 'A') === $a, 'purchase DELETE fails: roll back all four tables');
     check(!in_array('accounts:delete', $calls, true), 'can still authenticate for retry');
     $pdo->exec('DROP TRIGGER fail_last');
     $responses['accounts:delete'] = [500, '{"error":{"message":"NOT_USER_NOT_FOUND"}}'];

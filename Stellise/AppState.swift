@@ -67,6 +67,33 @@ struct StelliSeAlarmMetadata: AlarmMetadata {}
 class AppState: ObservableObject {
     
     private var snoozeGuardTask: Task<Void, Never>?
+    private var isSnoozeRinging = false
+    private var scheduleTask: Task<Void, Never>?
+    private var trafficTask: Task<Void, Never>?
+    private var reminderTask: Task<Void, Never>?
+    private var morningAlarmTask: Task<Void, Never>?
+    private var revision = UUID()
+    private var accountID = UUID()
+
+    private var deletionPending: Bool { isDeletingAccount || pendingSignOutUID != nil }
+    var hasConsent: Bool { userData.hasConsented && !deletionPending }
+    var consentSession: UUID? { hasConsent ? accountID : nil }
+    var canUseApp: Bool { hasConsent && !needsOnboarding }
+    private var canUseCalendar: Bool { canUseApp && userData.calendarLinked && calendarManager.hasFullAccess }
+
+    // 再連携後でも、取り消し前の予定・経路・AI 応答には戻らない。
+    private func isCurrent(_ id: UUID) -> Bool {
+        !Task.isCancelled && revision == id && canUseApp && (!userData.calendarLinked || calendarManager.hasFullAccess)
+    }
+
+    private func invalidateSchedule() {
+        revision = UUID()
+        scheduleTask?.cancel()
+        scheduleTask = nil
+        isLoading = false
+        stopMorningTrafficMonitoring()
+        reminderTask?.cancel()
+    }
     @Published var isAlarmFinished: Bool = false // ★追加: アラーム完了フラグ
     // 設定
     @Published var sleepSoundManager = SleepSoundManager()
@@ -74,14 +101,22 @@ class AppState: ObservableObject {
     private let appGroupID = "group.com.stellise"
     
     // MARK: - データモデル
-    @Published var userData: UserData
+    @Published var userData: UserData {
+        didSet {
+            if oldValue.calendarLinked != userData.calendarLinked || oldValue.hasConsented != userData.hasConsented {
+                invalidateSchedule()
+            }
+        }
+    }
     /// 今日のタスク一覧。変更のたびに userData 経由で永続化し、同日中の再起動で消えないようにする。
     @Published var dailyTasks: [MyTask] = [] {
         didSet { persistDailyTasks() }
     }
     
     // MARK: - UI状態管理
-    @Published var needsOnboarding: Bool = true
+    @Published private(set) var needsOnboarding: Bool = true
+    /// 初期設定の直後に「明日の朝の段取り」を1回見せる（FirstPlanPreviewView）
+    @Published var showFirstPlanPreview: Bool = false
     @Published var selectedTab: Int = 1
     @Published var needsScheduleRecalculation: Bool = false
     @Published var lastAIGenerationDate: Date? = nil
@@ -150,15 +185,20 @@ class AppState: ObservableObject {
     @Published var emergencyMessage: String = ""
     
     // MARK: - 依存マネージャー
-    let locationManager = LocationManager()
+    private var currentLocationManager: LocationManager?
+    var locationManager: LocationManager {
+        if let currentLocationManager { return currentLocationManager }
+        let manager = LocationManager()
+        currentLocationManager = manager
+        return manager
+    }
     let sensorManager = SensorManager()
-    let calendarManager = CalendarManager()
+    private(set) var calendarManager = CalendarManager()
     let soundAnalyzer = SoundAnalyzer()
     
     // 内部変数
     // アプリ固有の固定 UUID（再起動後もキャンセルできるよう定数化）
-    let morningAlarmID     = UUID(uuidString: "A3B7C2D1-E4F5-6789-ABCD-EF0123456789")!
-    let snoozeGuardAlarmID = UUID(uuidString: "B4C8D3E2-F5A6-789B-CDEF-012345678901")!
+    static let morningAlarmID = UUID(uuidString: "A3B7C2D1-E4F5-6789-ABCD-EF0123456789")!
     let bedtimeReminderID  = "bedtimeReminder"
     private var alarmEffectsTask: Task<Void, Never>?
     private var audioPlayer: AVAudioPlayer?
@@ -167,15 +207,16 @@ class AppState: ObservableObject {
     
     // MARK: - 初期化
     init() {
-        if let loadedData = AppState.loadUserData(appGroupID: appGroupID) {
+        if var loadedData = AppState.loadUserData(appGroupID: appGroupID) {
+            if !loadedData.hasConsented { loadedData.clearCalendarPlan() }
             self.userData = loadedData
-            self.needsOnboarding = false
+            self.needsOnboarding = !loadedData.hasConsented
             if let sound = SleepSoundManager.SleepSound(rawValue: loadedData.selectedSleepSound) {
                 self.sleepSoundManager.selectedSound = sound
             }
             // 当日分のタスクを復元（再起動で朝のタスク・完了状態・並び順が消えないように）。
             // 復元できた日は生成済み扱いにして、起動のたびのAI自動再生成（クォータ消費）も防ぐ。
-            if loadedData.lastScheduleDate == AppState.dayKey(Date()), !loadedData.dailyTasks.isEmpty {
+            if loadedData.hasConsented, loadedData.lastScheduleDate == AppState.dayKey(Date()), !loadedData.dailyTasks.isEmpty {
                 self.dailyTasks = loadedData.dailyTasks
                 self.lastAIGenerationDate = Date()
             }
@@ -195,6 +236,14 @@ class AppState: ObservableObject {
             self.lastSleepAdvice = latestReport.advice
         }
         setupSensorLink()
+        if needsOnboarding {
+            // 旧版で同意前に作られた送信待ち・通知を、あとで送ったり表示したりしない。
+            EventTracker.shared.reset()
+            clearBedtimeReminders()
+            UserDefaults.standard.removeObject(forKey: Self.lastTravelSecondsKey)
+        } else if userData.calendarLinked && !calendarManager.hasFullAccess {
+            unlinkCalendar()
+        }
         // AudioSession はここでは触らない（起動しただけで他アプリの音楽を止めないため）。
         // アラーム鳴動時 (startAlarmEffects) と録音解析開始時 (SoundAnalyzer) に設定する。
     }
@@ -218,6 +267,7 @@ class AppState: ObservableObject {
         // MARK: - フィードバック保存機能
         // ==========================================
         func recordFeedback(taskTitle: String, isGood: Bool) {
+            guard canUseApp, dailyTasks.contains(where: { $0.title == taskTitle }) else { return }
             let newFeedback = TaskFeedback(taskTitle: taskTitle, isGood: isGood, date: Date())
             userData.feedbackHistory.append(newFeedback)
             
@@ -246,25 +296,31 @@ class AppState: ObservableObject {
     // MARK: - スマートスケジュール更新
     // ==========================================
         
-        func refreshSmartSchedule(isPremium: Bool, forceRegenerate: Bool = false) async {
-            
-            await MainActor.run {
-                self.isLoading = true
-                self.connectionError = false
-            }
-            debugLog("🧠 [SmartSchedule] 計算を開始します...")
-            
-            defer {
-                Task { @MainActor in
-                    self.isLoading = false
-                }
-            }
-            
-            // 1. 環境情報の取得
-            async let weatherFetch: () = fetchWeatherForCurrentLocation()
-            async let eventsFetch = calendarManager.fetchTodayAndTomorrowEvents()
-            _ = await weatherFetch
-            let events = await eventsFetch
+    func refreshSmartSchedule(isPremium: Bool, forceRegenerate: Bool = false) async {
+        guard canUseApp, !Task.isCancelled else { return }
+        if userData.calendarLinked && !calendarManager.hasFullAccess { unlinkCalendar() }
+        if let scheduleTask {
+            await scheduleTask.value
+            return
+        }
+        let id = revision
+        isLoading = true
+        connectionError = false
+        let task = Task { @MainActor in
+            await buildSchedule(isPremium: isPremium, forceRegenerate: forceRegenerate, id: id)
+        }
+        scheduleTask = task
+        await task.value
+        guard revision == id else { return }
+        scheduleTask = nil
+        isLoading = false
+    }
+
+    private func buildSchedule(isPremium: Bool, forceRegenerate: Bool, id: UUID) async {
+            guard isCurrent(id) else { return }
+            await fetchWeatherForCurrentLocation()
+            guard isCurrent(id) else { return }
+            let events = canUseCalendar ? calendarManager.fetchTodayAndTomorrowEvents(linked: userData.calendarLinked) : []
             
             // 2. 出発時間の計算
             let now = Date()
@@ -291,8 +347,9 @@ class AppState: ObservableObject {
                         origin: originStr,
                         destination: location,
                         mode: userData.travelMode,
-                        isPremium: isPremium
+                        isPremium: isPremium, id: id
                     )
+                    guard isCurrent(id) else { return }
                 }
                 routineEndDate = targetEvent.startDate.addingTimeInterval(-Double(travelSeconds))
                 
@@ -309,71 +366,52 @@ class AppState: ObservableObject {
                 // 起床時間から「1時間」のタスクを生成するための目標時刻
                 routineEndDate = effectiveAlarmDate.addingTimeInterval(3600)
                 
-                await MainActor.run {
-                    self.routeSummary = "本日の予定なし"
-                    self.estimatedTravelTime = "-- 分"
-                }
+                routeSummary = "本日の予定なし"
+                estimatedTravelTime = "-- 分"
             }
             
             // 3. タスク調整
-            await MainActor.run {
-                self.adjustTasksForTraffic(newDepartureDate: routineEndDate)
-            }
+            adjustTasksForTraffic(newDepartureDate: routineEndDate)
             
             // 4. AI生成判定
-            let shouldGenerateAI: Bool
-            if forceRegenerate {
-                shouldGenerateAI = true
-            } else if let lastDate = lastAIGenerationDate, Calendar.current.isDateInToday(lastDate), !dailyTasks.isEmpty {
-                shouldGenerateAI = false
-            } else {
-                shouldGenerateAI = true
-            }
-            
-            if shouldGenerateAI {
+            if forceRegenerate || !hasTodaysPlan {
                 // ★修正: 予定があるかどうか(isBasedOnEvent)のフラグをAI生成処理に渡す
                 await updateTasksViaAI(
                     departureTime: routineEndDate,
                     events: events,
                     isPremium: isPremium,
-                    isBasedOnEvent: isBasedOnEvent
+                    isBasedOnEvent: isBasedOnEvent, id: id
                 )
-                await MainActor.run { self.lastAIGenerationDate = Date() }
+                guard isCurrent(id) else { return }
+                lastAIGenerationDate = Date()
             }
             
             // 5. 結果の反映
-            await MainActor.run {
-                if isBasedOnEvent {
-                    // 予定がある場合のみ「出発」タスクを追加・更新し、アラーム時間をAIが上書きする
-                    let departureTimeStr = AppState.hhmmFormatter.string(from: routineEndDate)
-                    
-                    if let index = self.dailyTasks.firstIndex(where: { $0.title == "出発" }) {
-                        self.dailyTasks[index].time = departureTimeStr
-                    } else {
-                        let task = MyTask(title: "出発", time: departureTimeStr, duration: "0 min", source: "system")
-                        self.dailyTasks.append(task)
-                    }
-                    
-                    let wakeUpDate = routineEndDate.addingTimeInterval(-3600)
-                    // 朝の起床時刻として妥当な時間帯(3:00-10:59)のみアラームを上書きする。
-                    // 昼夕の予定から逆算した時刻まで設定すると、起床後の再生成で午後に鳴る事故になる。
-                    let wakeHour = Calendar.current.component(.hour, from: wakeUpDate)
-                    if wakeUpDate > Date(), (3..<11).contains(wakeHour) {
-                        let comp = Calendar.current.dateComponents([.hour, .minute], from: wakeUpDate)
-                        if let h = comp.hour, let m = comp.minute {
-                            self.userData.alarmHour = h
-                            self.userData.alarmMinute = m
-                            self.userData.isAlarmActive = true
-                            self.save()
-                            self.scheduleMorningAlarm()
-                        }
-                    }
-                } else {
-                    // 予定がない（休日など）場合は「出発」タスクを消去し、アラーム時間も上書きしない
-                    self.dailyTasks.removeAll(where: { $0.title == "出発" })
-                }
-            }
+            applyDeparture(routineEndDate, isBasedOnEvent: isBasedOnEvent)
         }
+
+    private func applyDeparture(_ routineEndDate: Date, isBasedOnEvent: Bool) {
+        guard isBasedOnEvent, canUseCalendar else {
+            dailyTasks.removeAll { $0.title == "出発" }
+            return
+        }
+        let departureTime = Self.hhmmFormatter.string(from: routineEndDate)
+        if let index = dailyTasks.firstIndex(where: { $0.title == "出発" }) {
+            dailyTasks[index].time = departureTime
+        } else {
+            dailyTasks.append(MyTask(title: "出発", time: departureTime, duration: "0 min", source: "system"))
+        }
+
+        // 昼夕の予定をもとに午後に鳴らさない。朝の時間帯（3:00〜10:59）だけを反映する。
+        let wakeUpDate = routineEndDate.addingTimeInterval(-3600)
+        let comp = Calendar.current.dateComponents([.hour, .minute], from: wakeUpDate)
+        guard wakeUpDate > Date(), let h = comp.hour, let m = comp.minute, (3..<11).contains(h) else { return }
+        userData.alarmHour = h
+        userData.alarmMinute = m
+        userData.isAlarmActive = true
+        save()
+        scheduleMorningAlarm()
+    }
     
     // ==========================================
     // MARK: - AIタスク生成 (フォールバック実装済み)
@@ -383,7 +421,8 @@ class AppState: ObservableObject {
         // MARK: - AIタスク生成 (フォールバック実装済み)
         // ==========================================
         
-        private func updateTasksViaAI(departureTime: Date, events: [EKEvent], isPremium: Bool, isBasedOnEvent: Bool) async {
+        private func updateTasksViaAI(departureTime: Date, events: [EKEvent], isPremium: Bool, isBasedOnEvent: Bool, id: UUID) async {
+            guard isCurrent(id), canUseCalendar || (events.isEmpty && !isBasedOnEvent) else { return }
             debugLog("🤖 AIタスク生成を開始...")
             
             guard let url = URL(string: "\(serverBaseURL)/suggest_tasks") else {
@@ -446,11 +485,12 @@ class AppState: ObservableObject {
             if let token = await getAuthToken() {
                 request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
             }
+            guard isCurrent(id) else { return }
             request.httpBody = httpBody
-            
+
             do {
-                let (data, response) = try await URLSession.shared.data(for: request)
-                
+                let (data, response) = try await calendarSession.data(for: request)
+                guard isCurrent(id) else { return }
                 let status = (response as? HTTPURLResponse)?.statusCode ?? 0
                 guard status == 200 else {
                     debugLog("⚠️ サーバーエラー(\(status)) -> フォールバック実行")
@@ -474,19 +514,15 @@ class AppState: ObservableObject {
                     return
                 }
                 
-                await MainActor.run {
-                    self.dailyTasks = suggestedTasks
-                    // マスタタスク保護
-                    for i in 0..<self.dailyTasks.count {
-                        if self.userData.masterTasks.contains(self.dailyTasks[i].title) {
-                            self.dailyTasks[i].source = "routine"
-                        }
-                    }
-                    self.taskPlanNotice = nil
-                    debugLog("✅ AIタスク提案を反映しました: \(suggestedTasks.count)件")
+                var tasks = suggestedTasks
+                for i in tasks.indices where userData.masterTasks.contains(tasks[i].title) {
+                    tasks[i].source = "routine"
                 }
-                
+                dailyTasks = tasks
+                taskPlanNotice = nil
+                EventTracker.shared.track(.tasksAI)
             } catch {
+                guard isCurrent(id) else { return }
                 debugLog("❌ AI通信エラー: \(error.localizedDescription) -> フォールバック実行")
                 generateFallbackTasks(departureTime: departureTime)
             }
@@ -496,10 +532,11 @@ class AppState: ObservableObject {
     // MARK: - フォールバック機能 (自力生成)
     // ==========================================
     
-    static let aiUnavailableNotice = "AIに繋がらなかったので、いつもの順番で並べました"
+    nonisolated static let aiUnavailableNotice = "AIに繋がらなかったので、いつもの順番で並べました"
 
     private func generateFallbackTasks(departureTime: Date, notice: String? = AppState.aiUnavailableNotice) {
         taskPlanNotice = notice
+        EventTracker.shared.track(.tasksFallback)
         debugLog("🛡 フォールバック: マスタタスクからスケジュールを自動生成します")
 
         // 初期設定直後などマスタタスクが空でも、生成ボタンが行き止まりにならないよう
@@ -639,16 +676,19 @@ class AppState: ObservableObject {
     
     func startMorningTrafficMonitoring(isPremium: Bool) {
         stopMorningTrafficMonitoring()
-        guard isPremium else { return }
+        guard isPremium, canUseCalendar else { return }
         
         let mode = userData.travelMode
         let interval: TimeInterval = (mode == "transit") ? 900 : 300
         
         debugLog("☀️ [Monitor] 開始: \(mode) / \(Int(interval/60))分間隔")
         
-        morningTrafficTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
+        let id = revision
+        morningTrafficTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] timer in
             Task { @MainActor [weak self] in
-                await self?.checkTrafficDuringRoutine(isPremium: true)
+                guard let self, timer.isValid, self.isCurrent(id), self.canUseCalendar else { return }
+                self.trafficTask?.cancel()
+                self.trafficTask = Task { await self.checkTrafficDuringRoutine(id: id) }
             }
         }
     }
@@ -656,10 +696,12 @@ class AppState: ObservableObject {
     func stopMorningTrafficMonitoring() {
         morningTrafficTimer?.invalidate()
         morningTrafficTimer = nil
+        trafficTask?.cancel()
+        trafficTask = nil
     }
-    
-    private func checkTrafficDuringRoutine(isPremium: Bool) async {
-        guard let targetTask = dailyTasks.first(where: { $0.title == "出発" }),
+
+    private func checkTrafficDuringRoutine(id: UUID) async {
+        guard isCurrent(id), canUseCalendar, let targetTask = dailyTasks.first(where: { $0.title == "出発" }),
               let currentDepartureTime = parseTime(targetTask.time) else { return }
         
         if Date() > currentDepartureTime {
@@ -667,7 +709,7 @@ class AppState: ObservableObject {
             return
         }
         
-        let events = await calendarManager.fetchTodayAndTomorrowEvents()
+        let events = calendarManager.fetchTodayAndTomorrowEvents(linked: userData.calendarLinked)
         guard let targetEvent = events.filter({ $0.startDate > Date() && !$0.isAllDay }).sorted(by: { $0.startDate < $1.startDate }).first,
               let location = targetEvent.location, !location.isEmpty,
               let currentLoc = locationManager.lastKnownLocation else { return }
@@ -675,14 +717,17 @@ class AppState: ObservableObject {
         var newTravelSeconds: Int? = nil
         
         // 電車も含め、出発までの再計算は端末内の MapKit で行う（Google は日本の電車経路に非対応）
-        newTravelSeconds = await MapKitHelper.calculateTravelTime(from: currentLoc, to: location, mode: userData.travelMode)
-        
-        guard let travelSeconds = newTravelSeconds else { return }
+        newTravelSeconds = await MapKitHelper.calculateTravelTime(from: currentLoc, to: location, mode: userData.travelMode) {
+            self.isCurrent(id) && self.canUseCalendar
+        }
+
+        guard isCurrent(id), let travelSeconds = newTravelSeconds else { return }
         let newDepartureDate = targetEvent.startDate.addingTimeInterval(-Double(travelSeconds))
         let diffSeconds = newDepartureDate.timeIntervalSince(currentDepartureTime)
         
         if diffSeconds < -300 {
             await MainActor.run {
+                guard isCurrent(id) else { return }
                 if userData.travelMode == "transit" {
                     self.emergencyMessage = "⚠️ 電車遅延の可能性！早めの行動を"
                     self.isEmergencyScheduleShift = true
@@ -698,11 +743,69 @@ class AppState: ObservableObject {
     }
     
     // ==========================================
-    // MARK: - スヌーズガード (二度寝防止)
+    // MARK: - アラーム停止と二度寝防止
     // ==========================================
-    
+
     func stopAlarm(isPremium: Bool) {
+        // 最後の再鳴動が長引いて確認期限を過ぎても、5回を新たに予約しない。
+        let isFollowUp = isSnoozeRinging || !SnoozeGuard.shared.shouldStart(alarmKey: userData.alarmKey)
+        silenceAlarm()
+        // 毎日繰り返し予約は残し、現在鳴っている回だけを停止する。
+        // cancelMorningAlarm() を呼ぶと翌日以降も消えてしまう。
+        try? AlarmManager.shared.stop(id: Self.morningAlarmID)
+        SnoozeGuard.shared.stopRinging()
+        guard canUseApp, let session = consentSession else { return }
+        if isFollowUp, let plan = SnoozeGuard.shared.plan, plan.needsMorningSetup {
+            finalizeSleepReport(end: plan.startedAt)
+        } else {
+            finalizeSleepReport()
+        }
+
+        // 二度寝防止で鳴った分を止めたときは、朝の段取りを作り直さない（終えたタスクが消え、AIの回数も減るため）
+        if !isFollowUp { lastAIGenerationDate = nil }
+        Task { @MainActor [weak self] in
+            guard let self, self.consentSession == session else { return }
+            // 通信より先に予約する。直後に画面を閉じても、圏外でも、次のアラームは鳴る
+            if !isFollowUp {
+                await SnoozeGuard.shared.begin(
+                    alarmKey: self.userData.alarmKey,
+                    departure: Self.localDeparture(in: self.userData, calendar: self.calendarManager),
+                    fromLockScreen: false)
+            }
+            guard self.consentSession == session else { return }
+            SnoozeGuard.shared.morningSetupDone()
+            self.watchSnoozeGuard()
+            if !isFollowUp || !self.hasTodaysPlan {
+                await self.refreshSmartSchedule(isPremium: isPremium, forceRegenerate: true)
+            }
+            guard self.consentSession == session else { return }
+            self.trimSnoozeGuard()
+        }
+    }
+
+    /// ロック画面でアラームを止めたあと、最初にアプリを開いたとき。アプリ内で止めたときと同じ朝の用意をする
+    func continueAfterLockScreenStop(isPremium: Bool) {
+        guard canUseApp, let session = consentSession, !isAlarmRinging, let plan = SnoozeGuard.shared.plan else { return }
+        if SnoozeGuard.shared.isActive || plan.needsMorningSetup { watchSnoozeGuard() }
+        // 朝の準備は予約数・確認期限とは独立。停止時刻で集計し、二度目の復帰では繰り返さない。
+        guard plan.needsMorningSetup else { return }
+        SnoozeGuard.shared.morningSetupDone()
+        guard sleepSessionStart.map({ $0 <= plan.startedAt }) ?? true else { return }
+        silenceAlarm()
+        finalizeSleepReport(end: plan.startedAt)
+        guard !hasTodaysPlan else { return }
+        Task { @MainActor [weak self] in
+            guard let self, self.consentSession == session else { return }
+            await self.refreshSmartSchedule(isPremium: isPremium, forceRegenerate: true)
+            guard self.consentSession == session else { return }
+            self.trimSnoozeGuard()
+        }
+    }
+
+    private func silenceAlarm() {
+        isSnoozeRinging = false
         isAlarmRinging = false
+        isSmartAlarmWindow = false
         smartAlarmTriggered = false
         isAlarmFinished = true
         alarmEffectsTask?.cancel()
@@ -710,93 +813,67 @@ class AppState: ObservableObject {
         selectedTab = 0
         sensorManager.stopDetection()
         Task { soundAnalyzer.stopAnalyzing() }
-        // 毎日繰り返し予約は残し、現在鳴っている回だけを停止する。
-        // cancelMorningAlarm() を呼ぶと翌日以降も消えてしまう。
-        try? AlarmManager.shared.stop(id: morningAlarmID)
-        // 鳴動中のスヌーズガードアラーム（AlarmKit側）も確実に止める
-        try? AlarmManager.shared.stop(id: snoozeGuardAlarmID)
-        try? AlarmManager.shared.cancel(id: snoozeGuardAlarmID)
+    }
+
+    private var hasTodaysPlan: Bool {
+        guard !dailyTasks.isEmpty, let made = lastAIGenerationDate else { return false }
+        return Calendar.current.isDateInToday(made)
+    }
+
+    /// アプリを開いたまま寝てしまったとき用に、予約と同じ時刻にアプリの中でも鳴らす
+    private func watchSnoozeGuard() {
         snoozeGuardTask?.cancel()
-        snoozeGuardTask = nil
-        finalizeSleepReport()
-        lastAIGenerationDate = nil
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            // 新しい朝のタスクが確定してから、その先頭タスクを基準にガードを開始する。
-            await self.refreshSmartSchedule(isPremium: isPremium, forceRegenerate: true)
-            guard !Task.isCancelled else { return }
-            self.startSnoozeGuard()
+        snoozeGuardTask = Task { @MainActor [weak self] in
+            await SnoozeGuard.shared.waitForReservations()
+            while !Task.isCancelled, let next = SnoozeGuard.shared.plan?.nextRing(after: Date()) {
+                do { try await Task.sleep(for: .seconds(next.timeIntervalSinceNow)) } catch { return }
+                guard !Task.isCancelled, let self, self.canUseApp, SnoozeGuard.shared.isActive else { return }
+                // 裏で止まっていて、あとでアプリを開いたときに動き出した分は鳴らさない（外出先で鳴るのを防ぐ）
+                guard Date().timeIntervalSince(next) < 30,
+                      SnoozeGuard.shared.plan?.rings.contains(next) == true,
+                      !self.isAlarmRinging else { continue }
+                self.isAlarmRinging = true
+                self.startAlarmEffects(isSnooze: true)
+            }
         }
     }
-    
-        private func startSnoozeGuard() {
-            guard let firstTask = dailyTasks.first else { return }
-            guard let startTime = parseTime(firstTask.time) else { return }
-            
-            let durationMin = extractDurationMinutes(from: firstTask.duration)
-            let deadline = startTime.addingTimeInterval(durationMin * 60 + 60)
-            let secondsToWait = max(deadline.timeIntervalSince(Date()), 180.0)
-            
-            debugLog("🛡️ スヌーズガード作動: \(firstTask.title) が \(Int(secondsToWait))秒後 までに終わらなければアラーム再開")
 
-            // 1. 【アプリ終了・画面ロック時の二度寝対策】AlarmKit でアラームを予約
-            //    ローカル通知と異なり、おやすみモード貫通・時計アプリ同等の音量で鳴動する
-            let snoozeFireDate = Date().addingTimeInterval(secondsToWait)
-            Task {
-                do {
-                    // 前の予約が残っていればキャンセル
-                    try? AlarmManager.shared.cancel(id: snoozeGuardAlarmID)
+    /// 家を出る時刻より後には鳴らさない
+    func trimSnoozeGuard() {
+        guard canUseCalendar, let task = dailyTasks.first(where: { $0.title == "出発" }),
+              let departure = parseTime(task.time) else { return }
+        SnoozeGuard.shared.trim(after: departure)
+    }
 
-                    let alert = AlarmPresentation.Alert(title: "⚠️ 二度寝していませんか！？")
-                    let presentation = AlarmPresentation(alert: alert)
-                    let attributes = AlarmAttributes<StelliSeAlarmMetadata>(
-                        presentation: presentation,
-                        tintColor: .orange
-                    )
-                    let configuration = AlarmManager.AlarmConfiguration<StelliSeAlarmMetadata>.alarm(
-                        schedule: .fixed(snoozeFireDate),
-                        attributes: attributes
-                    )
-                    _ = try await AlarmManager.shared.schedule(id: snoozeGuardAlarmID, configuration: configuration)
-                    debugLog("🛡️ AlarmKit: スヌーズガードアラームをセット（\(Int(secondsToWait))秒後）")
-                } catch {
-                    debugLog("❌ AlarmKit: スヌーズガードのセット失敗: \(error.localizedDescription)")
-                }
-            }
+    /// 起きたと確認できた、または「今日はもう鳴らさない」
+    func finishSnoozeGuard() {
+        snoozeGuardTask?.cancel()
+        snoozeGuardTask = nil
+        if isSnoozeRinging { silenceAlarm() }
+        SnoozeGuard.shared.finish()
+    }
 
-            // 2. 【アプリを開いたまま二度寝した時用】内部タイマー
-            snoozeGuardTask?.cancel()
-            snoozeGuardTask = Task { @MainActor in
-                do {
-                    try await Task.sleep(nanoseconds: UInt64(secondsToWait * 1_000_000_000))
-                    
-                    if !Task.isCancelled {
-                        if let currentTask = self.dailyTasks.first(where: { $0.id == firstTask.id }), !currentTask.isCompleted {
-                            debugLog("🚨 内部スヌーズガード発動！タスク未完了のため強制アラーム！")
-                            self.isAlarmRinging = true
-                            self.startAlarmEffects()
-                        }
-                    }
-                } catch {
-                    // キャンセル時は何もしない
-                }
+    /// 通信なしで分かる、家を出る時刻。今日の段取りがあればそこから、なければ端末のカレンダーと
+    /// 前に測った移動時間から出す（アプリを開かずにロック画面で止めた朝のため）
+    static func localDeparture(in data: UserData, calendar: CalendarManager) -> Date? {
+        guard data.hasConsented, data.calendarLinked, calendar.hasFullAccess else { return nil }
+        let now = Date()
+        if data.lastScheduleDate == dayKey(now),
+           let time = data.dailyTasks.first(where: { $0.title == "出発" })?.time {
+            let parts = time.split(separator: ":").compactMap { Int($0) }
+            if parts.count == 2,
+               let departure = Calendar.current.date(bySettingHour: parts[0], minute: parts[1], second: 0, of: now),
+               departure > now {
+                return departure
             }
         }
-        
-        func cancelSnoozeGuardIfNeeded() {
-            guard let firstTask = dailyTasks.first else { return }
-            if firstTask.isCompleted {
-                debugLog("🛑 最初のタスクが完了したため、スヌーズガードを解除します")
-                snoozeGuardTask?.cancel()
-                snoozeGuardTask = nil
-                // AlarmKit のスヌーズガードアラームもキャンセル
-                try? AlarmManager.shared.cancel(id: snoozeGuardAlarmID)
-            }
-        }
-   
-    
-  
-    
+        guard let event = calendar.firstTimedEvent(on: now, after: now, linked: data.calendarLinked) else { return nil }
+        let saved = UserDefaults.standard.integer(forKey: lastTravelSecondsKey)
+        // 場所のない予定は、refreshSmartSchedule と同じく30分とみなす
+        let travel = (event.location ?? "").isEmpty || saved <= 0 ? 1800 : saved
+        return event.startDate.addingTimeInterval(-Double(travel))
+    }
+
     // ==========================================
     // MARK: - API通信 (天気・交通)
     // ==========================================
@@ -805,25 +882,34 @@ class AppState: ObservableObject {
         return try? await user.getIDToken()
     }
     
-    func fetchTravelTime(origin: String, destination: String, mode: String, isPremium: Bool) async -> Int {
+    // 経路の URL や AI の応答に予定が含まれるため、共有キャッシュには載せない。
+    private let calendarSession: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        return URLSession(configuration: config)
+    }()
+
+    private func fetchTravelTime(origin: String, destination: String, mode: String, isPremium: Bool, id: UUID) async -> Int {
+        guard isCurrent(id), canUseCalendar else { return 1800 }
         // 電車は Google Maps の API が日本の経路に対応していない（常に経路不明になる）。
         // Apple の MapKit は日本の電車の所要時間を出せるので、電車は無料・Pro とも端末内で計算する。
         // Google は渋滞を反映できる車・徒歩にだけ使う（docs/decisions C-5）
         if !isPremium || mode == "transit" {
             if let currentLoc = locationManager.lastKnownLocation {
-                if let seconds = await MapKitHelper.calculateTravelTime(from: currentLoc, to: destination, mode: mode) {
-                    await MainActor.run {
-                        self.routeSummary = "予想時間 (MapKit)"
-                        self.estimatedTravelTime = "\(seconds / 60) 分"
-                    }
+                let travel = await MapKitHelper.calculateTravelTime(from: currentLoc, to: destination, mode: mode) {
+                    self.isCurrent(id) && self.canUseCalendar
+                }
+                guard isCurrent(id) else { return 1800 }
+                if let seconds = travel {
+                    routeSummary = "予想時間 (MapKit)"
+                    estimatedTravelTime = "\(seconds / 60) 分"
+                    UserDefaults.standard.set(seconds, forKey: Self.lastTravelSecondsKey)
                     return seconds
                 }
             }
             // 経路が取れなかった場合も「確認中…」のまま放置せず、目安値を表示する
-            await MainActor.run {
-                self.routeSummary = "経路不明・目安"
-                self.estimatedTravelTime = "30 分"
-            }
+            routeSummary = "経路不明・目安"
+            estimatedTravelTime = "30 分"
             return 1800
         }
         
@@ -841,25 +927,25 @@ class AppState: ObservableObject {
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         if let token = await getAuthToken() { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
-        
+        guard isCurrent(id) else { return 1800 }
+
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
-            guard (response as? HTTPURLResponse)?.statusCode == 200 else { return 1800 }
+            let (data, response) = try await calendarSession.data(for: request)
+            guard isCurrent(id), (response as? HTTPURLResponse)?.statusCode == 200 else { return 1800 }
             
             struct Response: Decodable { let duration_seconds: Int; let has_delay: Bool; let summary: String }
             let res = try JSONDecoder().decode(Response.self, from: data)
             
-            await MainActor.run {
-                self.isTrafficDelayDetected = res.has_delay
-                self.routeSummary = res.summary
-                self.estimatedTravelTime = "\(res.duration_seconds / 60) 分"
-            }
+            isTrafficDelayDetected = res.has_delay
+            routeSummary = res.summary
+            estimatedTravelTime = "\(res.duration_seconds / 60) 分"
+            UserDefaults.standard.set(res.duration_seconds, forKey: Self.lastTravelSecondsKey)
             return res.duration_seconds
         } catch { return 1800 }
     }
     
     func fetchWeatherForCurrentLocation() async {
-        guard let loc = locationManager.lastKnownLocation else { return }
+        guard canUseApp, let session = consentSession, let loc = locationManager.lastKnownLocation else { return }
         let urlString = "\(serverBaseURL)/get_weather?lat=\(loc.latitude)&lon=\(loc.longitude)"
         guard let url = URL(string: urlString) else { return }
 
@@ -869,12 +955,15 @@ class AppState: ObservableObject {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
 
+        guard !Task.isCancelled, session == consentSession else { return }
         do {
             let (data, _) = try await URLSession.shared.data(for: request)
+            guard !Task.isCancelled, session == consentSession else { return }
             let decoded = try JSONDecoder().decode(WeatherResponse.self, from: data)
             self.rawWeatherResponse = decoded
             
             await MainActor.run {
+                            guard session == self.consentSession else { return }
                             self.currentTempFeelsLike = String(format: "%.1f°C", decoded.main.feels_like)
                             
                             let iconCode = decoded.weather.first?.icon ?? "01d"
@@ -946,7 +1035,8 @@ class AppState: ObservableObject {
     }
 
     func save(reloadWidgets: Bool = true) {
-        guard let url = AppState.getSaveURL(appGroupID: appGroupID) else { return }
+        // 初期設定の途中では保存しない。削除後の古い画面の onDismiss も同じ。
+        guard canUseApp, let url = AppState.getSaveURL(appGroupID: appGroupID) else { return }
         do {
             let encoded = try JSONEncoder().encode(userData)
             try encoded.write(to: url, options: .atomic)
@@ -965,7 +1055,17 @@ class AppState: ObservableObject {
 
     /// Siri/App IntentがApp Groupのタスクを更新した後、フォアグラウンド復帰時に取り込む。
     func reloadSharedUserData() {
-        guard let loaded = AppState.loadUserData(appGroupID: appGroupID) else { return }
+        guard canUseApp else { return }
+        guard let loaded = AppState.loadUserData(appGroupID: appGroupID), loaded.hasConsented else {
+            needsOnboarding = true
+            withdrawOnboardingConsent()
+            return
+        }
+        // 共有ファイルの古いコピーで、アプリで解除した連携を復活させない。
+        if loaded.calendarLinked != userData.calendarLinked || (loaded.calendarLinked && !calendarManager.hasFullAccess) {
+            unlinkCalendar()
+            return
+        }
         userData = loaded
         movementThreshold = loaded.movementThreshold
         if loaded.lastScheduleDate == AppState.dayKey(Date()) {
@@ -982,10 +1082,19 @@ class AppState: ObservableObject {
     /// 確認画面を開いた時のアカウントだけを対象にする。画面が開き直されても二重送信しない。
     func deleteAccount(for uid: String) async throws {
         let auth = Auth.auth()
-        guard !isDeletingAccount else { throw URLError(.cancelled) }
+        guard !isDeletingAccount, canUseApp || pendingSignOutUID == uid else { throw URLError(.cancelled) }
         guard !uid.isEmpty, auth.currentUser?.uid == uid else { throw URLError(.userAuthenticationRequired) }
         isDeletingAccount = true
-        defer { isDeletingAccount = false }
+        EventTracker.shared.deletionPending = true
+        accountID = UUID()
+        invalidateSchedule()
+        clearBedtimeReminders()
+        defer {
+            isDeletingAccount = false
+            // 削除済みでサインアウトだけが残る間は、同期や通知を再開しない。
+            EventTracker.shared.deletionPending = deletionPending
+            if canUseApp, auth.currentUser?.uid == uid { scheduleBedtimeReminder() }
+        }
 
         // サーバーで削除済みならトークンを再取得できないことがある。
         // サインアウトだけ失敗した場合、同じUIDで再確認した時に限りそこから再開する。
@@ -999,9 +1108,8 @@ class AppState: ObservableObject {
         try auth.signOut()
         guard auth.currentUser == nil else { throw URLError(.userAuthenticationRequired) }
         pendingSignOutUID = nil
+        // 匿名アカウントを作り直すのは、次に利用に同意したとき。
         resetAllUserData()
-        // 削除が完了してから、従来どおり次の利用のために匿名認証する。
-        _ = try? await auth.signInAnonymously()
     }
 
     private func deleteRemoteAccount(for uid: String) async throws {
@@ -1020,20 +1128,36 @@ class AppState: ObservableObject {
 
     /// アカウント削除時に端末内の全ユーザーデータを消去する
     func resetAllUserData() {
+        needsOnboarding = true
+        showFirstPlanPreview = false
+        accountID = UUID()
+        invalidateSchedule()
+        clearBedtimeReminders()
+        pauseTaskSequence()
+        silenceAlarm()
+        EventTracker.shared.reset()
         cancelMorningAlarm()
-        try? AlarmManager.shared.stop(id: snoozeGuardAlarmID)
-        try? AlarmManager.shared.cancel(id: snoozeGuardAlarmID)
         snoozeGuardTask?.cancel()
         snoozeGuardTask = nil
-        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [bedtimeReminderID])
+        SnoozeGuard.shared.reset()
+        UserDefaults.standard.removeObject(forKey: Self.lastTravelSecondsKey)
         userData = UserData()
+        sleepSessionStart = nil
+        nightlySnoreCount = 0
+        nightlyMovementCount = 0
+        pendingSleepReportModal = false
+        rawWeatherResponse = nil
+        currentLocationManager = nil
+        calendarManager = CalendarManager()
+        clearRoute()
         movementThreshold = userData.movementThreshold
         dailyTasks = []
         lastSleepScore = 0
         lastSleepSummary = nil
         lastSleepAdvice = nil
         lastAIGenerationDate = nil
-        needsOnboarding = true
+        MorningChallenge.shared.reset()
+        UserDefaults.standard.removeObject(forKey: "didDismissMorningHint")
         if let url = AppState.getSaveURL(appGroupID: appGroupID) {
             try? FileManager.default.removeItem(at: url)
         }
@@ -1096,23 +1220,74 @@ class AppState: ObservableObject {
             }
         }
     
+    /// 料金画面から同意画面へ戻り、チェックを外した場合も保留中の処理を無効にする。
+    func withdrawOnboardingConsent() {
+        guard needsOnboarding else { return }
+        userData.hasConsented = false
+        accountID = UUID()
+        showFirstPlanPreview = false
+        EventTracker.shared.reset()
+        unlinkCalendar()
+    }
+
+    @discardableResult
+    func requestCalendarLink() async -> Bool {
+        guard !deletionPending else { return false }
+        let id = revision
+        let granted = await calendarManager.requestAccess()
+        guard id == revision, !Task.isCancelled, !deletionPending else { return false }
+        if granted { linkAuthorizedCalendar() } else { unlinkCalendar() }
+        return true
+    }
+
+    func linkAuthorizedCalendar() {
+        guard !deletionPending else { return }
+        guard calendarManager.hasFullAccess else { unlinkCalendar(); return }
+        userData.calendarLinked = true
+        guard canUseApp else { return }
+        save()
+        scheduleBedtimeReminder()
+    }
+
+    private func clearRoute() {
+        routeSummary = "本日の予定なし"
+        estimatedTravelTime = "-- 分"
+        isTrafficDelayDetected = false
+        isEmergencyScheduleShift = false
+        emergencyMessage = ""
+        taskPlanNotice = nil
+    }
+
+    func unlinkCalendar() {
+        invalidateSchedule()
+        calendarManager = CalendarManager()
+        clearBedtimeReminders()
+        UserDefaults.standard.removeObject(forKey: Self.lastTravelSecondsKey)
+        clearRoute()
+        pauseTaskSequence()
+        userData.clearCalendarPlan()
+        lastAIGenerationDate = nil
+        dailyTasks = userData.dailyTasks
+        guard canUseApp else { return }
+        scheduleBedtimeReminder()
+    }
+
     func finishOnboarding(didLinkCalendar: Bool) async {
-        if didLinkCalendar {
-            let granted = await calendarManager.requestAccess()
-            await MainActor.run { self.userData.calendarLinked = granted }
-        } else {
-            await MainActor.run { self.userData.calendarLinked = false }
+        guard needsOnboarding, let session = consentSession else { return }
+        if !didLinkCalendar || !calendarManager.hasFullAccess { unlinkCalendar() }
+        withAnimation {
+            needsOnboarding = false
+            selectedTab = 1
         }
-        await MainActor.run {
-            self.save()
-            withAnimation {
-                self.needsOnboarding = false
-                self.selectedTab = 1
-            }
-        }
+        save()
+        EventTracker.shared.track(.onboardingDone)
+        EventTracker.shared.trackOncePerDay(.appOpen)
         // 位置情報はホーム表示「後」に要求する（天気・出発時刻に使う文脈が伝わる位置。
         // ペイウォールや遷移アニメーションに権限ダイアログを重ねない）
         _ = try? await locationManager.requestLocation()
+        // 位置が分かってから、明日の朝の段取りを1回作って見せる（入れた日に AI の段取りを体験できるように）
+        guard canUseApp, consentSession == session else { return }
+        showFirstPlanPreview = true
     }
     
     func startNextIncompleteTask(fromIndex index: Int) {
@@ -1146,7 +1321,8 @@ class AppState: ObservableObject {
         }
     }
     
-    func startAlarmEffects() {
+    func startAlarmEffects(isSnooze: Bool = false) {
+            isSnoozeRinging = isSnooze
             // 睡眠音を先に止めてからアラーム用セッションを設定
             sleepSoundManager.prepareForAlarm()
             configureAudioSession()
@@ -1189,7 +1365,8 @@ class AppState: ObservableObject {
 
     /// 就寝モニタリング開始時に呼ぶ。既にセッション中なら何もしない。
     func startNightSession() {
-        guard sleepSessionStart == nil else { return }
+        guard canUseApp, sleepSessionStart == nil else { return }
+        EventTracker.shared.trackOncePerDay(.nightStarted)
         sleepSessionStart = Date()
         nightlySnoreCount = 0
         nightlyMovementCount = 0
@@ -1201,9 +1378,8 @@ class AppState: ObservableObject {
     }
 
     /// アラーム停止時に呼ぶ。夜間に集計したいびき・体動からスコアを算出する。
-    private func finalizeSleepReport() {
-        guard let start = sleepSessionStart else { return }
-        let end = Date()
+    private func finalizeSleepReport(end: Date = Date()) {
+        guard let start = sleepSessionStart, start <= end else { return }
         sleepSessionStart = nil
 
         let hours = end.timeIntervalSince(start) / 3600
@@ -1304,7 +1480,9 @@ class AppState: ObservableObject {
 
     /// AlarmKit の使用許可をユーザーに求める
     func requestNotificationPermission() {
+        guard canUseApp, let session = consentSession else { return }
         Task {
+            guard session == consentSession else { return }
             do {
                 _ = try await AlarmManager.shared.requestAuthorization()
                 debugLog("✅ AlarmKit: 許可が得られました")
@@ -1316,12 +1494,16 @@ class AppState: ObservableObject {
 
     /// AlarmKit で朝のアラームをスケジュールする
     func scheduleMorningAlarm() {
+        guard canUseApp, let session = consentSession else { return }
+        let previous = morningAlarmTask
         cancelMorningAlarm()
         // アラーム変更のたびに就寝リマインダーも追従させる（アラームOFF時は内部で解除される）
         scheduleBedtimeReminder()
         guard userData.isAlarmActive else { return }
 
-        Task {
+        morningAlarmTask = Task {
+            await previous?.value
+            guard !Task.isCancelled, consentSession == session, userData.isAlarmActive else { return }
             do {
                 // 未許可の場合はここで権限を要求してから予約
                 if AlarmManager.shared.authorizationState != .authorized {
@@ -1331,6 +1513,7 @@ class AppState: ObservableObject {
                         return
                     }
                 }
+                guard !Task.isCancelled, consentSession == session, userData.isAlarmActive else { return }
                 let alert = AlarmPresentation.Alert(title: "⏰ 起きる時間です！")
                 let presentation = AlarmPresentation(alert: alert)
                 let attributes = AlarmAttributes<StelliSeAlarmMetadata>(
@@ -1342,9 +1525,16 @@ class AppState: ObservableObject {
                         time: .init(hour: userData.alarmHour, minute: userData.alarmMinute),
                         repeats: .weekly([.sunday, .monday, .tuesday, .wednesday, .thursday, .friday, .saturday])
                     )),
-                    attributes: attributes
+                    attributes: attributes,
+                    // ロック画面で止めたときも二度寝防止を始める
+                    stopIntent: StopMorningAlarmIntent()
                 )
-                _ = try await AlarmManager.shared.schedule(id: morningAlarmID, configuration: configuration)
+                _ = try await AlarmManager.shared.schedule(id: Self.morningAlarmID, configuration: configuration)
+                guard !Task.isCancelled, consentSession == session, userData.isAlarmActive else {
+                    try? AlarmManager.shared.cancel(id: Self.morningAlarmID)
+                    return
+                }
+                UserDefaults.standard.set(true, forKey: Self.alarmHasStopIntentKey)
                 debugLog("✅ AlarmKit: 毎日 \(userData.alarmHour):\(userData.alarmMinute) にセット完了")
             } catch {
                 debugLog("❌ AlarmKit: アラームのセット失敗: \(error.localizedDescription)")
@@ -1352,57 +1542,137 @@ class AppState: ObservableObject {
         }
     }
 
+    private static let alarmHasStopIntentKey = "morningAlarmHasStopIntent"
+
+    /// 1.4 までに予約したアラームには「止めたときの処理」が付いていないので、更新後に1回だけ予約し直す
+    func upgradeMorningAlarmIfNeeded() {
+        guard !needsOnboarding, !isAlarmRinging, userData.isAlarmActive,
+              !UserDefaults.standard.bool(forKey: Self.alarmHasStopIntentKey),
+              AlarmManager.shared.authorizationState == .authorized else { return }
+        scheduleMorningAlarm()
+    }
+
     /// 就寝リマインダー通知をスケジュールする（アラーム時刻の8時間30分前・毎日repeat）
+    /// 夜の「明日の作戦」通知（アラーム時刻の8時間30分前）。
+    /// 毎日同じ文面を繰り返す通知だと読まれなくなるので、この先3晩ぶんを、それぞれ翌朝の予定から作る。
+    /// アプリを開くたびに作り直す（docs/growth 2-2 ③）。
     func scheduleBedtimeReminder() {
+        let previous = reminderTask
+        clearBedtimeReminders(removeDelivered: false)
+        guard canUseApp, userData.isBedtimeReminderEnabled, userData.isAlarmActive else { return }
+        let id = revision
+        reminderTask = Task { @MainActor in
+            // 同じ通知番号の古い add が後から完了しても、新しい予約を上書きしない。
+            await previous?.value
+            guard isCurrent(id) else { return }
+            let center = UNUserNotificationCenter.current()
+            do {
+                guard try await center.requestAuthorization(options: [.alert, .sound, .badge]),
+                      isCurrent(id) else { return }
+                for request in bedtimeRequests() {
+                    guard isCurrent(id) else { return }
+                    do { try await center.add(request) }
+                    catch { debugLog("就寝リマインダー登録失敗: \(error.localizedDescription)") }
+                    if !isCurrent(id) {
+                        removeBedtimeRequests(removeDelivered: true)
+                        return
+                    }
+                }
+            } catch { debugLog("就寝リマインダー権限エラー: \(error.localizedDescription)") }
+        }
+    }
+
+    private func clearBedtimeReminders(removeDelivered: Bool = true) {
+        reminderTask?.cancel()
+        removeBedtimeRequests(removeDelivered: removeDelivered)
+    }
+
+    private func removeBedtimeRequests(removeDelivered: Bool) {
+        let ids = [bedtimeReminderID] + (0..<3).map { "\(bedtimeReminderID)-\($0)" }
         let center = UNUserNotificationCenter.current()
-        center.removePendingNotificationRequests(withIdentifiers: [bedtimeReminderID])
+        center.removePendingNotificationRequests(withIdentifiers: ids)
+        if removeDelivered { center.removeDeliveredNotifications(withIdentifiers: ids) }
+    }
 
-        guard userData.isBedtimeReminderEnabled, userData.isAlarmActive else { return }
-
-        // アラーム時刻の8時間30分前を算出（日付をまたぐ場合は1440分でラップ）
+    private func bedtimeRequests() -> [UNNotificationRequest] {
+        let calendar = Calendar.current
+        let now = Date()
         let alarmTotalMinutes = userData.alarmHour * 60 + userData.alarmMinute
         let wrappedMinutes = ((alarmTotalMinutes - (8 * 60 + 30)) % 1440 + 1440) % 1440
-        let reminderHour = wrappedMinutes / 60
-        let reminderMinute = wrappedMinutes % 60
-        let alarmHour = userData.alarmHour
-        let alarmMinute = userData.alarmMinute
-
-        requestNotificationPermission()
-        center.requestAuthorization(options: [.alert, .sound, .badge]) { [bedtimeReminderID] granted, error in
-            guard granted else {
-                if let error = error {
-                    debugLog("❌ 就寝リマインダー: 通知権限エラー: \(error.localizedDescription)")
-                }
-                return
-            }
-
-            let content = UNMutableNotificationContent()
-            content.title = "そろそろおやすみの時間"
-            content.body = String(format: "明日は %02d:%02d 起床。今夜も良い眠りを 🌙", alarmHour, alarmMinute)
-            content.sound = .default
-
-            var dateComponents = DateComponents()
-            dateComponents.hour = reminderHour
-            dateComponents.minute = reminderMinute
-            let trigger = UNCalendarNotificationTrigger(dateMatching: dateComponents, repeats: true)
-
-            let request = UNNotificationRequest(identifier: bedtimeReminderID, content: content, trigger: trigger)
-            center.add(request) { error in
-                if let error = error {
-                    debugLog("❌ 就寝リマインダー登録失敗: \(error.localizedDescription)")
-                } else {
-                    debugLog("✅ 就寝リマインダーを \(reminderHour):\(reminderMinute) にセット完了")
-                }
-            }
+        guard var nextFire = calendar.date(bySettingHour: wrappedMinutes / 60, minute: wrappedMinutes % 60, second: 0, of: now) else { return [] }
+        if nextFire <= now {
+            nextFire = calendar.date(byAdding: .day, value: 1, to: nextFire) ?? nextFire
         }
+
+        // まだ一度も移動時間を測っていなければ、目安の30分を使う
+        let savedTravelSeconds = canUseCalendar ? UserDefaults.standard.integer(forKey: Self.lastTravelSecondsKey) : 0
+        let travelMinutes = savedTravelSeconds > 0 ? max(1, savedTravelSeconds / 60) : 30
+        let prepMinutes = userData.masterTasks.isEmpty
+            ? 30
+            : userData.masterTasks.map { Self.typicalDuration(for: $0) }.reduce(0, +)
+
+        var requests: [UNNotificationRequest] = []
+        for night in 0..<3 {
+            guard let fireDate = calendar.date(byAdding: .day, value: night, to: nextFire) else { continue }
+            let alarmDate = fireDate.addingTimeInterval(8.5 * 3600)
+            let event = canUseCalendar ? calendarManager.firstTimedEvent(on: alarmDate, after: alarmDate, linked: userData.calendarLinked) : nil
+            let plan = Self.bedtimePlan(
+                alarmDate: alarmDate,
+                event: event.map { (title: $0.title ?? "予定", start: $0.startDate, hasLocation: !($0.location ?? "").isEmpty) },
+                travelMinutes: travelMinutes,
+                prepMinutes: prepMinutes
+            )
+            let content = UNMutableNotificationContent()
+            content.title = plan.title
+            content.body = plan.body
+            content.sound = .default
+            let components = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: fireDate)
+            let trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
+            requests.append(UNNotificationRequest(identifier: "\(bedtimeReminderID)-\(night)", content: content, trigger: trigger))
+        }
+
+        return requests
+    }
+
+    static let lastTravelSecondsKey = "lastTravelSeconds"
+
+    /// 夜の通知の文面。予定があれば出発時刻と準備時間、アラームが遅すぎれば前の晩のうちに知らせる
+    static func bedtimePlan(alarmDate: Date,
+                            event: (title: String, start: Date, hasLocation: Bool)?,
+                            travelMinutes: Int,
+                            prepMinutes: Int) -> (title: String, body: String) {
+        let hhmm = AppState.hhmmFormatter
+        let wake = hhmm.string(from: alarmDate)
+        let sleepNote = "今から眠れば8時間半眠れます 🌙"
+        guard let event else {
+            return ("そろそろおやすみの時間", "明日は \(wake) 起床。\(sleepNote)")
+        }
+        let shortTitle = event.title.count > 12 ? String(event.title.prefix(12)) + "…" : event.title
+        let departure = event.start.addingTimeInterval(event.hasLocation ? -Double(travelMinutes * 60) : 0)
+        let readyMinutes = Int(departure.timeIntervalSince(alarmDate) / 60)
+        let head = "明日 \(hhmm.string(from: event.start))「\(shortTitle)」"
+        if readyMinutes < prepMinutes {
+            let have = max(0, readyMinutes)
+            return ("明日の作戦：準備の時間が足りないかも",
+                    "\(head)。\(wake)起床だと、出発（\(hhmm.string(from: departure))ごろ）までの準備が\(have)分しかありません。アラームを早めませんか？")
+        }
+        let hours = readyMinutes / 60, minutes = readyMinutes % 60
+        let readyText = hours == 0 ? "\(minutes)分" : (minutes == 0 ? "\(hours)時間" : "\(hours)時間\(minutes)分")
+        if event.hasLocation {
+            return ("明日の作戦",
+                    "\(head)→ \(hhmm.string(from: departure))ごろ出発。\(wake)に起きれば準備に\(readyText)。\(sleepNote)")
+        }
+        return ("明日の作戦",
+                "\(head)。\(wake)に起きれば、始まるまで\(readyText)。\(sleepNote)")
     }
 
     /// スケジュール済みの朝アラームをキャンセルする（同期）
     func cancelMorningAlarm() {
+        morningAlarmTask?.cancel()
         // 鳴動中(alerting)の場合は stop、予約中の場合は cancel で確実に消す
-        try? AlarmManager.shared.stop(id: morningAlarmID)
+        try? AlarmManager.shared.stop(id: Self.morningAlarmID)
         do {
-            try AlarmManager.shared.cancel(id: morningAlarmID)
+            try AlarmManager.shared.cancel(id: Self.morningAlarmID)
         } catch {
             debugLog("⚠️ AlarmKit: アラームキャンセル失敗: \(error.localizedDescription)")
         }

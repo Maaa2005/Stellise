@@ -3,6 +3,13 @@
 import Foundation
 
 func debugLog(_ message: String) {}
+@MainActor final class AppState { var consentSession: UUID? }
+@MainActor final class EventTracker {
+    enum Name { case purchased }
+    static let shared = EventTracker()
+    var events: [Name] = []
+    func track(_ name: Name) { events.append(name) }
+}
 enum Clock { static var now = Date(timeIntervalSince1970: 1_900_000_000) }
 extension Date { init() { self = Clock.now } }
 struct UserDefaults {
@@ -15,7 +22,9 @@ typealias AuthStateDidChangeListenerHandle = Int
 struct User {
     let uid: String
     var tokenAvailable = true
+    var duringToken: (() async -> Void)?
     func getIDToken() async throws -> String {
+        await duringToken?()
         guard tokenAvailable else { throw URLError(.notConnectedToInternet) }
         return "fixture"
     }
@@ -24,19 +33,26 @@ final class Auth {
     static let instance = Auth()
     static func auth() -> Auth { instance }
     var currentUser: User?
+    var signIns = 0
+    func signInAnonymously(_ completion: (User?, Error?) -> Void) {
+        signIns += 1
+        currentUser = User(uid: "new")
+        completion(currentUser, nil)
+    }
     var listener: ((Auth, User?) -> Void)?
     func addStateDidChangeListener(_ listener: @escaping (Auth, User?) -> Void) -> Int {
         self.listener = listener
         return 1
     }
-    func removeStateDidChangeListener(_ handle: Int) {}
+    func removeStateDidChangeListener(_ handle: Int) { listener = nil }
 }
 
 enum AppStore { static func sync() async throws { fatalError("unexpected restore") } }
 struct Product {
     enum Result { case success(VerificationResult<Transaction>), userCancelled, pending }
     static func products(for ids: [String]) async throws -> [Product] { [] }
-    func purchase() async throws -> Result { fatalError("unexpected purchase") }
+    let result: Result
+    func purchase() async throws -> Result { result }
 }
 enum VerificationResult<T> {
     case verified(T), unverified(T, Error)
@@ -68,6 +84,8 @@ struct Transaction {
     var pending: CheckedContinuation<Void, Never>?
     var requests: [[String: [String]]] = []
     func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+        precondition(request.url?.path == "/api/v1/sync_entitlement" && request.httpMethod == "POST" &&
+                     request.value(forHTTPHeaderField: "Authorization") == "Bearer fixture")
         requests.append(try JSONDecoder().decode([String: [String]].self, from: request.httpBody!))
         let result = reply
         if pauseNext {
@@ -97,9 +115,16 @@ struct Transaction {
     let paid = #"{"premium":true,"source":"purchase","trial_active":false,"purchase_expires_at":"\#(iso(200))"}"#
     let free = #"{"premium":false,"source":null,"trial_active":false}"#
     let auth = Auth.auth(), http = URLSession.shared
+    let state = AppState()
+    let manager = SubscriptionManager()
+    manager.consentChanged(state)
+    check(auth.signIns == 0 && auth.listener == nil, "no anonymous user before consent")
     auth.currentUser = User(uid: "A")
     http.reply = trial
-    let manager = SubscriptionManager()
+    await manager.updateStatus()
+    check(http.requests.isEmpty && !manager.isPremium, "no sync without consent even if already authenticated")
+    state.consentSession = UUID()
+    manager.consentChanged(state)
     await waitUntil { manager.lastServerSync != nil }
     check(manager.isPremium && manager.isOnTrial && !manager.isPurchased, "trial starts")
     check(http.requests.last == ["signed_transactions": []], "complete empty list is explicit")
@@ -183,6 +208,43 @@ struct Transaction {
     auth.listener?(auth, nil)
     await waitUntil { !manager.showTrialEndedOffer }
     check(!manager.isPremium && !manager.isPurchased && manager.lastServerSync == nil, "sign out")
+
+    let oldListener = auth.listener
+    state.consentSession = nil
+    manager.consentChanged(state)
+    check(auth.listener == nil && auth.signIns == 0, "account deletion must not create a replacement account")
+    Clock.now = start
+    Transaction.items = []
+    http.reply = paid
+    state.consentSession = UUID()
+    manager.consentChanged(state)
+    await waitUntil { manager.lastServerSync != nil }
+    check(auth.signIns == 1 && auth.currentUser?.uid == "new" && manager.serverSource == "purchase",
+          "next consent creates one new user and only then resumes syncing")
+    let sent = http.requests.count
+    oldListener?(auth, auth.currentUser)
+    for _ in 0..<32 { await Task.yield() }
+    check(http.requests.count == sent, "late callback from withdrawn consent cannot start a new sync")
+
+    let product = Product(result: .success(.verified(last)))
+    Transaction.items = [.verified(last)]
+    await manager.purchase(product)
+    check(manager.isPurchased && EventTracker.shared.events == [.purchased], "verified purchase tracked once")
+    http.pauseNext = true
+    let latePurchase = Task { await manager.purchase(product) }
+    await waitUntil { http.pending != nil }
+    state.consentSession = nil
+    check(!manager.isPremium && !manager.isPurchased && manager.lastServerSync == nil,
+          "consent loss hides both entitlements before the view callback")
+    state.consentSession = UUID()
+    http.pending?.resume()
+    await latePurchase.value
+    check(!manager.isPremium && manager.lastServerSync == nil && EventTracker.shared.events == [.purchased],
+          "same UID with fresh consent cannot receive the old reply or purchase event")
+    let beforeToken = http.requests.count
+    auth.currentUser = User(uid: "new", duringToken: { state.consentSession = nil })
+    await manager.updateStatus()
+    check(http.requests.count == beforeToken && !manager.isPremium, "withdrawing while acquiring a token stops the send")
     print("\(checks) subscription checks passed")
 }
 await runChecks()
