@@ -23,8 +23,10 @@ final class Auth {
     func signInAnonymously(_ completion: (AuthResult?, Error?) -> Void) {
         record("signIn"); currentUser = User(); completion(AuthResult(), nil)
     }
-    func signInAnonymously() async throws -> AuthResult { record("recreate"); return AuthResult() }
-    func signOut() throws { record("signOut") }
+    func signInAnonymously() async throws -> AuthResult {
+        record("recreate"); currentUser = User(); return AuthResult()
+    }
+    func signOut() throws { record("signOut"); currentUser = nil }
     func addStateDidChangeListener(_ action: (Auth, User?) -> Void) -> Int { record("listener"); return 1 }
     func removeStateDidChangeListener(_ id: Int) { record("removeListener") }
 }
@@ -35,7 +37,11 @@ enum VerificationResult<T> {
 }
 struct Transaction {
     enum Kind { case autoRenewable, nonRenewable }
+    var productID = ProductID.proMonthly.rawValue
     var productType = Kind.autoRenewable
+    var expirationDate: Date?
+    var revocationDate: Date?
+    var isUpgraded = false
     typealias Stream = AsyncStream<VerificationResult<Transaction>>
     static var updates: Stream { record("transactions"); return Stream { $0.finish() } }
     static var currentEntitlements: Stream { record("entitlements"); return Stream { $0.finish() } }
@@ -52,7 +58,8 @@ struct URLSession {
     func data(for request: URLRequest) async throws -> (Data, URLResponse) {
         let url = request.url!
         record(url.lastPathComponent)
-        let body = #"{"premium":false,"trial_active":false,"trial_ends_at":"2020-01-01T00:00:00Z"}"#
+        let body = url.lastPathComponent == "delete_account" ? #"{"status":"deleted"}"#
+            : #"{"premium":false,"trial_active":false,"trial_ends_at":"2020-01-01T00:00:00Z"}"#
         return (Data(body.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
     }
 }
@@ -121,7 +128,10 @@ enum MapKitHelper {
 protocol AlarmMetadata {}
 enum Color { case blue, purple, red, gray }
 struct AVAudioPlayer {}
-struct SoundAnalyzer {}
+typealias IntentDialog = String
+struct SoundAnalyzer {
+    func stopAnalyzing(saveStats: Bool = true) { record(saveStats ? "saveStats" : "stopAnalyzer") }
+}
 struct SleepSoundManager {
     enum SleepSound: String { case bonfire }
     var selectedSound = SleepSound.bonfire
@@ -134,6 +144,7 @@ struct SensorManager {
 extension AppState {
     func setupSensorLink() { record("sensorLink") }
     func flushPendingNightSave() { record("flush") }
+    func cancelPendingNightSave() { record("cancelNightSave") }
 }
 extension SubscriptionManager {
     // The fake update stream finishes immediately. Wait for the detached listener
@@ -145,7 +156,7 @@ extension SubscriptionManager {
     let appState = AppState()
     let subscriptionManager = SubscriptionManager()
     var currentHour = 0
-    var isDeletingAccount = false
+    var deletionUID: String?
     var deleteErrorMessage: String?
     func checkTimeAndSwitchTab() {}
     func handlePendingAlarmKitAlarm() { record("pendingAlarm") }
@@ -170,7 +181,8 @@ extension SubscriptionManager {
     await store.purchase(Product())
     await store.restore()
     await store.updateStatus()
-    let request = await StelliseAPI.authorizedRequest(path: "/fixture")
+    let request = await StelliseAPI.authorizedRequest(path: "/fixture", for: "fixture")
+    let byURL = await StelliseAPI.authorizedRequest(url: URL(string: StelliseAPI.baseURL + "/fixture")!)
     let user = await StelliseAPI.waitForSignedInUser(timeout: 0)
     await state.fetchWeatherForCurrentLocation()
     for mode in ["driving", "transit"] {
@@ -185,14 +197,25 @@ extension SubscriptionManager {
     state.reloadSharedUserData()
     _ = AppState.loadUserData(appGroupID: "fictional")
     _ = SharedDataLoader.loadUserData()
-    SharedDataLoader.save(UserData())
+    _ = SharedDataLoader.completeNextTask()
     state.userData.masterTasks = ["fixture"]
+    host.openDelete()
     host.pressDelete()
     var blocked = false
-    do { try await state.deleteRemoteAccount() } catch is CancellationError { blocked = true }
-    catch { print("Unexpected error deleting fixture"); exit(1) }
-    state.resetAllUserData()
+    if expected == "live" {
+        // The confirmed deletion now includes sign-out, reset and creating the next account.
+        for _ in 0..<1000 {
+            if calls.withLock({ $0.contains("recreate") }) || host.deleteErrorMessage != nil { break }
+            await Task.yield()
+        }
+    } else {
+        // Even callers that bypass both UI guards must not touch Firebase or storage.
+        do { try await state.deleteAccount(for: "fixture") } catch is CancellationError { blocked = true }
+        catch { print("Unexpected error deleting fixture"); exit(1) }
+        state.resetAllUserData()
+    }
     await Task.yield()
+    let premium = store.isPremium, trialEndsAt = store.trialEndsAt
     let seen = calls.withLock { $0 }
     var ok = launched
     if expected == "live" {
@@ -200,13 +223,16 @@ extension SubscriptionManager {
         ok = ok && boot.isSuperset(of: ["configure", "listener", "transactions", "location", "files", "calendar"])
         ok = ok && seen.isSuperset(of: ["sync_entitlement", "set:trialEndOfferShown", "entitlements", "products",
             "purchase", "restore", "pendingAlarm", "get_weather", "get_travel_time", "map", "events", "delete_account",
-            "cancel", "removeNotification"]) && request != nil && user != nil && !blocked && store.showTrialEndedOffer
+            "signOut", "cancelNightSave", "stopAnalyzer", "cancel", "removeNotification", "recreate"])
+        ok = ok && host.deletionUID == "fixture" && host.deleteErrorMessage == nil && state.needsOnboarding
+        ok = ok && request != nil && byURL != nil && user != nil && !blocked && store.showTrialEndedOffer
     } else {
         #if DEBUG
         ok = ok && DemoScene.current?.rawValue == expected
         #endif
-        ok = ok && seen.isEmpty && request == nil && user == nil && blocked && !state.needsOnboarding
-        ok = ok && !store.showTrialEndedOffer && store.trialEndsAt == nil && store.products.isEmpty
+        ok = ok && seen.isEmpty && request == nil && byURL == nil && user == nil && blocked && !state.needsOnboarding
+        ok = ok && !premium && !store.showTrialEndedOffer && trialEndsAt == nil && store.products.isEmpty
+        ok = ok && host.deletionUID == nil && state.userData.dailyTasks.isEmpty && state.userData.lastScheduleDate.isEmpty
         ok = ok && state.userData.masterTasks == ["fixture"] && state.userData.sleepReports.count == 7
         ok = ok && state.selectedTab == (expected == "night" ? 1 : 0) && host.deleteErrorMessage == nil
     }

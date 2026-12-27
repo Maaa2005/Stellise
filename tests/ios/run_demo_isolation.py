@@ -17,7 +17,9 @@ def source(read):
     state = read('AppState')
     app = read('StelliseApp')
     lifecycle = section(app, '.onChange(of: scenePhase)', '\n            }').split(' in\n', 1)[1]
-    deletion = section(read('SettingsView'), '    private func deleteAccount()', '\n}')
+    settings = read('SettingsView')
+    open_delete = section(settings, 'Button(appState.isDeletingAccount ?', '\n                    }').split('{\n', 1)[1]
+    deletion = section(settings, '    private func deleteAccount(for uid: String)', '\n}')
     parts = [
         read('AppClock'), read('DataModels'), read('WeatherResponse'), read('SubscriptionManager'),
         read('LocationManager'), read('CalendarManager'),
@@ -25,9 +27,10 @@ def source(read):
         section(read('StelliseIntents'), '@MainActor\nstruct SharedDataLoader', 'struct ReadTasksIntent'),
         section(read('SoundAnalyzer'), 'enum SoundGateMode:', 'private struct SoundGate {'),
         section(state, 'struct TaskFeedback:', '    static let hhmmFormatter'),
-        section(state, '    private func getAuthToken()', '    private func setupSensorLink()'),
+        section(state, '    func fetchTravelTime(', '    private func setupSensorLink()'),
         section(state, '    func cancelMorningAlarm()'),
-        'extension Host {', deletion, '    func pressDelete() { deleteAccount() }',
+        'extension Host {', deletion, '    func openDelete() {', open_delete, '    }',
+        '    func pressDelete() { deleteAccount(for: "fixture") }',
         '    func transition(to newPhase: Phase) {', lifecycle, '    }', '}',
     ]
     # Only the doubles may import frameworks. In particular don't link StoreKit or Firebase.
